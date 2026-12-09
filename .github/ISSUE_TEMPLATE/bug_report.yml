@@ -1,0 +1,46 @@
+name: Bug report
+description: Something isn't working as expected
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: CHDMAN version
+      description: Shown at the bottom right of the window, e.g. v2.3
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and chip
+      placeholder: e.g. macOS 15.2, Apple silicon (M2)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run the app?
+      options:
+        - Downloaded DMG
+        - Built with build_app.sh
+        - From source (python3 chdman_tool.py)
+    validations:
+      required: true
+  - type: input
+    id: chdman-version
+    attributes:
+      label: chdman version
+      description: Output of `chdman --help | head -1`
+  - type: textarea
+    id: log
+    attributes:
+      label: Console log
+      description: Paste the app's console output, and the .cue sheet if relevant. Please don't attach disc images.
+      render: text
