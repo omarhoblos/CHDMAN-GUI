@@ -33,7 +33,7 @@ Install chdman from your distribution, which packages it as `mame-tools`:
 | Fedora | `sudo dnf install mame-tools` |
 | Arch (and Manjaro, EndeavourOS…) | `sudo pacman -S mame-tools` |
 
-Then download the Linux build from the [latest release](https://github.com/omarhoblos/CHDMAN-Mac/releases/latest): `CHDMAN-<version>-linux-x86_64.tar.gz` for most PCs, or `-linux-aarch64` for ARM machines. Unpack it and run its installer:
+Then download the Linux build from the [latest release](https://github.com/omarhoblos/CHDMAN-Mac/releases/latest): `CHDMAN-<version>-linux-x86_64.tar.gz` for most PCs (Ubuntu 22.04+, Fedora 35+, Arch), or `-linux-aarch64` for ARM machines (Ubuntu 24.04+, Fedora 40+, Arch). Unpack it and run its installer:
 ```bash
 tar xzf CHDMAN-3.0-linux-x86_64.tar.gz
 CHDMAN-3.0-linux-x86_64/install.sh
@@ -106,7 +106,7 @@ sh build_linux.sh
 ```
 This builds `CHDMAN-<version>-linux-<arch>.tar.gz`, containing the app, a menu entry, icons and `install.sh`. The build only runs on distributions whose glibc is at least as new as the build machine's, so build on the oldest one you want to support. Ubuntu 22.04 covers current Ubuntu, Fedora and Arch. On Debian/Ubuntu you may need `sudo apt install python3-venv` first.
 
-Releases don't need this: the **Linux release** GitHub Actions workflow builds the x86_64 and aarch64 tarballs on Ubuntu 22.04, installs and starts each one as a check, and attaches them to the release when a `vX.Y` tag is pushed (the tag must match `VERSION` in `chdman_core.py`). If that release doesn't exist yet, it creates a draft one for you to add the macOS DMG to before publishing. It also runs on pull requests that change the app or packaging.
+Releases don't need this: the **Linux release** GitHub Actions workflow builds the x86_64 tarball on Ubuntu 22.04 and the aarch64 one on Ubuntu 24.04 (Qt's ARM packages need its newer glibc), installs and starts each one as a check, and attaches them to the release when a `vX.Y` tag is pushed (the tag must match `VERSION` in `chdman_core.py`). If that release doesn't exist yet, it creates a draft one for you to add the macOS DMG to before publishing. It also runs on pull requests that change the app or packaging.
 
 ---
 

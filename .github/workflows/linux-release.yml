@@ -41,12 +41,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Ubuntu 22.04 sets the glibc floor (2.35): the build runs on
-          # Ubuntu 22.04+, current Fedora and Arch.
+          # The build machine's glibc is the floor for the finished app.
+          # Qt's x86_64 wheels need glibc 2.34, so Ubuntu 22.04 (2.35) works:
+          # the build runs on Ubuntu 22.04+, Fedora 35+ and Arch.
           - arch: x86_64
             runner: ubuntu-22.04
+          # Qt's aarch64 wheels need glibc 2.39, so this one is built on
+          # Ubuntu 24.04: it runs on Ubuntu 24.04+, Fedora 40+ and Arch.
           - arch: aarch64
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
