@@ -1,0 +1,130 @@
+"""Tests for chdman_core. Run from the repo root:
+
+    python3 -m unittest discover tests
+"""
+import io
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+import chdman_core as core  # noqa: E402
+
+
+class ResolveCommandTest(unittest.TestCase):
+    def test_cue_is_always_cd(self):
+        for mode in core.DISC_MODES:
+            self.assertEqual(core.resolve_command("/x/Game.cue", mode), "createcd")
+
+    def test_iso_follows_mode(self):
+        self.assertEqual(core.resolve_command("/x/Game.ISO", "auto"), "createdvd")
+        self.assertEqual(core.resolve_command("/x/Game.iso", "dvd"), "createdvd")
+        self.assertEqual(core.resolve_command("/x/Game.iso", "cd"), "createcd")
+
+
+class OutputPathTest(unittest.TestCase):
+    def test_beside_source(self):
+        self.assertEqual(core.output_path("/a/b/Game (USA).cue"), "/a/b/Game (USA).chd")
+
+    def test_custom_folder(self):
+        self.assertEqual(core.output_path("/a/b/Game.iso", "/out"), "/out/Game.chd")
+
+
+class ProgressTest(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(core.parse_progress("Compressing, 82.1% complete... (ratio=45.0%)  "),
+                         ("Compressing", 82.1))
+        self.assertEqual(core.parse_progress("Verifying, 3% complete..."), ("Verifying", 3.0))
+        self.assertIsNone(core.parse_progress("Compression complete ... final ratio = 45.0%"))
+
+    def test_iter_output_splits_carriage_returns(self):
+        data = (b"Output CHD:   x.chd\nCompressing, 0.0% complete...  \r"
+                b"Compressing, 50.0% complete...  \rCompression complete\r\nlast")
+        self.assertEqual(list(core.iter_output(io.BytesIO(data))), [
+            "Output CHD:   x.chd",
+            "Compressing, 0.0% complete...  ",
+            "Compressing, 50.0% complete...  ",
+            "Compression complete",
+            "last",
+        ])
+
+
+class FilesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, rel, data=b""):
+        path = os.path.join(self.dir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def test_source_files_lists_tracks_then_cue(self):
+        cue = self.write("Game.cue", b'FILE "Game (Track 1).bin" BINARY\n'
+                                     b"  TRACK 01 MODE2/2352\n"
+                                     b"FILE Track2.bin BINARY\n")
+        self.assertEqual(core.source_files(cue), [
+            os.path.join(self.dir, "Game (Track 1).bin"),
+            os.path.join(self.dir, "Track2.bin"),
+            cue,
+        ])
+
+    def test_source_files_iso(self):
+        self.assertEqual(core.source_files("/x/a.iso"), ["/x/a.iso"])
+
+    def test_collect_disc_images(self):
+        a = self.write("b/Second.ISO")
+        b = self.write("a/First.cue")
+        self.write("a/First.bin")
+        self.write("a/.hidden.cue")
+        loose = self.write("Loose.iso")
+        found = core.collect_disc_images([self.dir, os.path.join(self.dir, "notes.txt")])
+        self.assertEqual(found, [loose, b, a])
+
+    def test_hash_file(self):
+        path = self.write("x.bin", b"hello world")
+        seen = []
+        h = core.hash_file(path, on_bytes=seen.append)
+        self.assertEqual(h["size"], 11)
+        self.assertEqual(h["crc32"], "0d4a1185")
+        self.assertEqual(h["md5"], "5eb63bbbe01eeed093cb22bb8f5acdc3")
+        self.assertEqual(h["sha1"], "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed")
+        self.assertEqual(sum(seen), 11)
+
+    def test_hash_file_cancel(self):
+        path = self.write("x.bin", b"data")
+        with self.assertRaises(core.Cancelled):
+            core.hash_file(path, cancelled=lambda: True)
+
+
+class DistroTest(unittest.TestCase):
+    def detect(self, text):
+        with tempfile.NamedTemporaryFile("w", suffix="os-release", delete=False) as f:
+            f.write(text)
+        try:
+            return core.linux_distro(f.name)
+        finally:
+            os.remove(f.name)
+
+    def test_families(self):
+        self.assertEqual(self.detect('ID=ubuntu\nID_LIKE=debian\n'), "debian")
+        self.assertEqual(self.detect('ID=linuxmint\nID_LIKE="ubuntu debian"\n'), "debian")
+        self.assertEqual(self.detect('ID=fedora\n'), "fedora")
+        self.assertEqual(self.detect('ID=nobara\nID_LIKE="rhel centos fedora"\n'), "fedora")
+        self.assertEqual(self.detect('ID=arch\n'), "arch")
+        self.assertEqual(self.detect('ID=endeavouros\nID_LIKE=arch\n'), "arch")
+        self.assertIsNone(self.detect('ID=opensuse-tumbleweed\nID_LIKE="opensuse suse"\n'))
+
+    def test_missing_file(self):
+        self.assertIsNone(core.linux_distro("/nonexistent/os-release"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,9 +4,10 @@
 
 ## How was it tested?
 
-<!-- macOS version, Apple silicon or Intel, and what you checked by hand. -->
+<!-- Your OS (macOS version and chip, or Linux distribution and desktop), and what you checked by hand. -->
 
 - [ ] Ran the app from source (`python3 chdman_tool.py`)
+- [ ] Ran the tests (`python3 -m unittest discover tests`)
 - [ ] Converted at least one `.cue` and/or `.iso` if the conversion path changed
-- [ ] Built and launched the app with `bash build_app.sh` if packaging changed
+- [ ] Built and launched the app with `bash build_app.sh` (macOS) or `sh build_linux.sh` (Linux) if packaging changed
 - [ ] Updated `README.md` if what the app does changed

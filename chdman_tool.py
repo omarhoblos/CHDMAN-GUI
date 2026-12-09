@@ -1,1362 +1,1359 @@
 #!/usr/bin/env python3
-import tkinter as tk
-from tkinter import filedialog, ttk
-import subprocess
-import threading
+"""CHDMAN — batch convert .cue / .iso disc images to .chd with chdman.
+
+A Qt (PySide6) app: native controls on macOS, and the desktop's own style on
+Linux (GNOME, KDE and the rest). The platform-independent logic lives in
+chdman_core.py."""
 import os
-import re
+import shutil
+import subprocess
 import sys
-import json
-import atexit
-import zlib
-import hashlib
+import threading
+from dataclasses import dataclass
 
-try:
-    from tkinterdnd2 import TkinterDnD, DND_FILES
-    HAS_DND = True
-except ImportError:
-    HAS_DND = False
+from PySide6.QtCore import (QAbstractTableModel, QByteArray, QEvent, QFileInfo,
+                            QModelIndex, QObject, QPoint, QRect, QSize, Qt,
+                            QTimer, QUrl, Signal)
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont,
+                           QFontDatabase, QGuiApplication, QIcon, QKeySequence,
+                           QPainter, QPalette, QPen, QPixmap, QTextCharFormat,
+                           QTextCursor)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
+                               QComboBox, QDialog, QDialogButtonBox,
+                               QFileDialog, QFileIconProvider, QFormLayout,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QMainWindow, QMenu, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton,
+                               QSizePolicy, QSplitter, QStyle,
+                               QStyledItemDelegate,
+                               QTableView, QToolBar, QVBoxLayout, QWidget)
 
-try:
-    from PIL import Image, ImageTk, ImageFilter, ImageEnhance, ImageDraw
-    HAS_PIL = True
-except Exception:
-    HAS_PIL = False
+import chdman_core as core
+from chdman_core import IS_LINUX, IS_MAC, VERSION
 
-VERSION = "2.3"
+APP_ID = "io.github.omarhoblos.chdman"
+REPO_URL = "https://github.com/omarhoblos/CHDMAN-Mac"
+DOCS_URL = "https://docs.mamedev.org/tools/chdman.html"
+FILE_MANAGER = "Finder" if IS_MAC else "File Manager"
 
-# ── PS1 Color Palette ─────────────────────────────────────────────────────────
-BG         = "#0B0820"
-BG_DEEP    = "#06041A"
-PANEL_TOP  = "#1A1050"
-PANEL_BOT  = "#0E0E30"
-PANEL_BDR  = "#4466CC"
-PANEL_BDR2 = "#2244AA"
-ORANGE     = "#FF6600"
-ORANGE_H   = "#FF8833"
-ORANGE_D   = "#CC4400"
-CYAN       = "#00CCFF"
-CYAN_D     = "#0088AA"
-MAGENTA    = "#FF44AA"
-SUCCESS    = "#00FF66"
-ERROR      = "#FF2244"
-WARN       = "#FFCC00"
-TEXT       = "#F0F0FF"
-DIM        = "#6677BB"
-DIM2       = "#334488"
-GLOW       = "#3355BB"
 
-FONT_TITLE = ("Courier New", 18, "bold")
-FONT_UI    = ("Courier New", 12, "bold")
-FONT_SM    = ("Courier New", 11)
-FONT_XS    = ("Courier New", 10)
-FONT_LOG   = ("Courier New", 11)
-FONT_HUD   = ("Courier New", 10, "bold")
+# ── Look ──────────────────────────────────────────────────────────────────────
+def is_dark(palette=None):
+    palette = palette or QApplication.palette()
+    return palette.color(QPalette.Window).lightness() < 128
 
-STATUS_META = {
-    "pending":    (" ··· ", DIM),
-    "converting": (" >>> ", ORANGE),
-    "done":       (" [OK]", SUCCESS),
-    "failed":     (" [!!]", ERROR),
-}
-STATUS_STRIP = {
-    "pending":    DIM2,
-    "converting": ORANGE,
-    "done":       SUCCESS,
-    "failed":     ERROR,
-}
 
-# ── Music ─────────────────────────────────────────────────────────────────────
-# Bundled files (banner, music) live next to the script when run from source,
-# and in PyInstaller's resource folder (sys._MEIPASS) in the standalone .app.
-RESOURCE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+def system_color(name):
+    """macOS system colours, in their light or dark variant."""
+    light, dark = {
+        "green":  ("#28A745", "#32D74B"),
+        "red":    ("#E0352B", "#FF453A"),
+        "orange": ("#E8890C", "#FF9F0A"),
+    }[name]
+    return QColor(dark if is_dark() else light)
 
-def resource_path(name):
-    return os.path.join(RESOURCE_DIR, name)
 
-MUSIC_PATH = resource_path("Crash Bandicoot The Wrath of Cortex Theme.mp3")
-_music_on = False
-_music_proc = None
+def themed_icon(sf_symbol, freedesktop, fallback=None):
+    """An SF Symbol on macOS, the desktop icon theme's icon on Linux."""
+    if IS_MAC:
+        icon = QIcon.fromTheme(sf_symbol)
+        if not icon.isNull():
+            return icon
+    icon = QIcon.fromTheme(freedesktop)
+    if icon.isNull() and fallback is not None:
+        icon = QIcon.fromTheme(fallback)
+    return icon
 
-def start_music():
-    global _music_on
-    if not os.path.exists(MUSIC_PATH) or _music_on:
-        return
-    _music_on = True
-    def _loop():
-        global _music_proc
-        while _music_on:
-            _music_proc = subprocess.Popen(["afplay", "--volume", "0.2", MUSIC_PATH])
-            _music_proc.wait()
-    threading.Thread(target=_loop, daemon=True).start()
 
-def stop_music():
-    global _music_on
-    _music_on = False
-    if _music_proc is not None:
-        _music_proc.terminate()
+def status_icon(status, size=16):
+    """Small coloured status badge: hollow circle while waiting, green check
+    when done, red cross when failed."""
+    dpr = 2.0
+    pm = QPixmap(int(size * dpr), int(size * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    r = QRect(1, 1, size - 2, size - 2)
+    grey = QApplication.palette().color(QPalette.PlaceholderText)
+    if status == "pending":
+        p.setPen(QPen(grey, 1.4))
+        p.drawEllipse(r)
+    else:
+        color = system_color("green" if status == "done" else "red")
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        p.drawEllipse(r)
+        pen = QPen(QColor("white"), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        s = size
+        if status == "done":
+            p.drawPolyline([QPoint(int(s * .30), int(s * .52)),
+                            QPoint(int(s * .45), int(s * .66)),
+                            QPoint(int(s * .70), int(s * .36))])
+        else:
+            a, b = int(s * .34), int(s * .66)
+            p.drawLine(a, a, b, b)
+            p.drawLine(a, b, b, a)
+    p.end()
+    return QIcon(pm)
 
-def play(sound):
-    path = f"/System/Library/Sounds/{sound}.aiff"
-    if os.path.exists(path):
-        subprocess.Popen(["afplay", path])
 
-def find_chdman():
-    for p in ["/opt/homebrew/bin/chdman", "/usr/local/bin/chdman", "/usr/bin/chdman"]:
-        if os.path.isfile(p):
-            return p
-    return "chdman"
-
-def find_homebrew():
-    for p in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]:
-        if os.path.isfile(p):
-            return p
-    return None
-
-# ── Settings (persist between launches) ───────────────────────────────────────
-SETTINGS_PATH = os.path.expanduser(
-    "~/Library/Application Support/CHDMAN/settings.json")
-
-def load_settings():
+# ── Sounds ────────────────────────────────────────────────────────────────────
+def play_sound(success):
+    """The system's completion or error sound, if the platform has one."""
     try:
-        with open(SETTINGS_PATH) as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-def save_settings(settings):
-    try:
-        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
-        with open(SETTINGS_PATH, "w") as f:
-            json.dump(settings, f, indent=2)
-    except OSError:
-        pass  # non-fatal: the setting just won't stick
-
-def check_prereqs():
-    """Returns list of (label, ok, detail, fix_cmd) tuples."""
-    results = []
-
-    # Homebrew
-    brew = find_homebrew()
-    results.append((
-        "Homebrew",
-        brew is not None,
-        brew if brew else "Not found",
-        '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-    ))
-
-    # chdman
-    chdman = find_chdman()
-    chdman_ok = chdman != "chdman" and os.path.isfile(chdman)
-    results.append((
-        "chdman  (MAME)",
-        chdman_ok,
-        chdman if chdman_ok else "Not found — run: brew install mame",
-        "brew install mame"
-    ))
-
-    return results
-
-# ── Disc mode ─────────────────────────────────────────────────────────────────
-# "auto": .iso → createdvd (PS2 / PSP and other DVD-based dumps), else createcd
-# "cd"  : always createcd (chdman also accepts a 2048-byte .iso as a CD)
-# "dvd" : createdvd for .iso; .cue still uses createcd, since createdvd
-#         can only read raw ISO data
-DISC_MODES = ("auto", "cd", "dvd")
-
-def resolve_command(path, mode):
-    """Return the chdman subcommand to use for a source file."""
-    if not path.lower().endswith(".iso"):
-        return "createcd"
-    return "createcd" if mode == "cd" else "createdvd"
-
-# ── Checksums ─────────────────────────────────────────────────────────────────
-HASH_CHUNK = 4 * 1024 * 1024
-_CUE_FILE_RE = re.compile(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))\s+\S+', re.IGNORECASE)
-
-def source_files(path):
-    """The files that make up a disc image, in Redump dat order: each track
-    file a .cue references followed by the .cue itself, or just the .iso."""
-    if not path.lower().endswith(".cue"):
-        return [path]
-    tracks = []
-    try:
-        with open(path, errors="replace") as f:
-            for line in f:
-                m = _CUE_FILE_RE.match(line)
-                if m:
-                    name = m.group(1) or m.group(2)
-                    tracks.append(os.path.join(os.path.dirname(path), name))
+        if IS_MAC:
+            name = "Glass" if success else "Basso"
+            path = f"/System/Library/Sounds/{name}.aiff"
+            if os.path.exists(path):
+                subprocess.Popen(["afplay", path])
+        elif IS_LINUX and shutil.which("canberra-gtk-play"):
+            subprocess.Popen(["canberra-gtk-play", "-i",
+                              "complete" if success else "dialog-error"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
-    return tracks + [path]
 
-def hash_file(path):
-    """Size, CRC32, MD5 and SHA-1 of a file, computed in one pass."""
-    crc, md5, sha1, size = 0, hashlib.md5(), hashlib.sha1(), 0
-    with open(path, "rb") as f:
-        while chunk := f.read(HASH_CHUNK):
-            crc = zlib.crc32(chunk, crc)
-            md5.update(chunk)
-            sha1.update(chunk)
-            size += len(chunk)
-    return {"size": size, "crc32": f"{crc:08x}",
-            "md5": md5.hexdigest(), "sha1": sha1.hexdigest()}
 
-def parse_drop_data(data):
-    paths, data = [], data.strip()
-    while data:
-        if data.startswith("{"):
-            end = data.index("}")
-            paths.append(data[1:end])
-            data = data[end + 1:].strip()
-        else:
-            parts = data.split(" ", 1)
-            paths.append(parts[0])
-            data = parts[1].strip() if len(parts) > 1 else ""
-    return paths
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-#  PREREQ CHECK DIALOG
-# ═══════════════════════════════════════════════════════════════════════════════
-
-class PrereqDialog(tk.Toplevel):
-    def __init__(self, parent, results=None):
-        super().__init__(parent)
-        self.title("SYSTEM CHECK")
-        self.configure(bg=BG)
-        self.resizable(False, False)
-        self.grab_set()
-
-        results = results if results is not None else check_prereqs()
-        all_ok  = all(ok for _, ok, _, _ in results)
-
-        # Title bar
-        title_cv = tk.Canvas(self, width=420, height=54,
-                             bg=BG, bd=0, highlightthickness=0)
-        title_cv.pack(fill="x")
-        title_cv.create_line(0, 0, 420, 0, fill=ORANGE, width=3)
-        title_cv.create_text(20, 28, text="PRE-FLIGHT CHECK",
-                             font=FONT_TITLE, fill=ORANGE, anchor="w")
-        title_cv.create_line(0, 53, 420, 53, fill=CYAN, width=1)
-
-        # Check rows
-        for label, ok, detail, _ in results:
-            row = tk.Frame(self, bg=BG, padx=20, pady=6)
-            row.pack(fill="x")
-
-            badge_color = SUCCESS if ok else ERROR
-            badge_text  = "  OK  " if ok else "  !!  "
-            tk.Label(row, text=badge_text, bg=badge_color, fg="#000000",
-                     font=("Courier New", 10, "bold"), width=6).pack(side="left")
-
-            tk.Label(row, text=f"  {label}", bg=BG, fg=TEXT,
-                     font=FONT_UI, anchor="w", width=18).pack(side="left")
-
-            tk.Label(row, text=detail, bg=BG, fg=DIM if ok else WARN,
-                     font=FONT_XS, anchor="w").pack(side="left", padx=(4, 0))
-
-        # Divider
-        tk.Frame(self, bg=DIM2, height=1).pack(fill="x", padx=20, pady=10)
-
-        # Once everything passes, let the user skip this dialog on future
-        # launches. It still appears if a requirement goes missing later.
-        if all_ok:
-            settings = parent.settings
-            skip_row = tk.Frame(self, bg=BG, padx=20)
-            skip_row.pack(fill="x")
-
-            def _toggle_skip():
-                settings["skip_preflight"] = not settings.get("skip_preflight", False)
-                save_settings(settings)
-                self._skip_chip.set_selected(settings["skip_preflight"])
-
-            self._skip_chip = Chip(skip_row, "DON'T SHOW AGAIN WHEN ALL CHECKS PASS",
-                                   _toggle_skip, check=True)
-            self._skip_chip.set_selected(settings.get("skip_preflight", False))
-            self._skip_chip.pack(side="left")
-
-        # Bottom bar
-        btn_row = tk.Frame(self, bg=BG, padx=20, pady=10)
-        btn_row.pack(fill="x")
-
-        if not all_ok:
-            def _open_terminal_install():
-                # Open Terminal with the first failing fix command
-                for _, ok, _, fix in results:
-                    if not ok and fix:
-                        script = f'tell application "Terminal" to do script "{fix}"'
-                        subprocess.Popen(["osascript", "-e", script])
-                        break
-            install_btn = tk.Label(btn_row, text=" FIX NOW → OPEN TERMINAL ",
-                                   bg=ORANGE, fg="#000000",
-                                   font=("Courier New", 10, "bold"),
-                                   padx=8, pady=4, cursor="hand2")
-            install_btn.pack(side="left")
-            install_btn.bind("<Button-1>", lambda e: _open_terminal_install())
-
-        msg = "All systems go!" if all_ok else "Some requirements are missing."
-        tk.Label(btn_row, text=msg, bg=BG,
-                 fg=SUCCESS if all_ok else WARN,
-                 font=FONT_XS).pack(side="left", padx=12)
-
-        close_lbl = tk.Label(btn_row, text=" CONTINUE ", bg=CYAN, fg="#000000",
-                             font=("Courier New", 10, "bold"),
-                             padx=8, pady=4, cursor="hand2")
-        close_lbl.pack(side="right")
-        close_lbl.bind("<Button-1>", lambda e: self.destroy())
-
-        # Centre over parent
-        self.update_idletasks()
-        px = parent.winfo_x() + (parent.winfo_width()  - self.winfo_width())  // 2
-        py = parent.winfo_y() + (parent.winfo_height() - self.winfo_height()) // 2
-        self.geometry(f"+{px}+{py}")
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-#  CUSTOM WIDGET CLASSES
-# ═══════════════════════════════════════════════════════════════════════════════
-
-class GradientPanel(tk.Canvas):
-    """PS1-style panel with gradient background and double border."""
-
-    def __init__(self, parent, height=None, pad=10, fill=False, **kw):
-        # Give the canvas its intended height up front; otherwise it requests
-        # Tk's default canvas height until first drawn, inflating the window.
-        if height:
-            kw.setdefault("height", height)
-        super().__init__(parent, bd=0, highlightthickness=0, bg=BG, **kw)
-        self._pad = pad
-        self._fixed_h = height
-        # fill=True: the panel's height comes from its parent's layout and the
-        # content is stretched/shrunk to match, instead of sizing to content.
-        self._fill = fill
-        self._content = tk.Frame(self, bg=PANEL_BOT)
-        # inner content sits on top of the canvas
-        self._content_win = self.create_window(pad + 4, pad + 4, anchor="nw",
-                                                window=self._content)
-        self.bind("<Configure>", self._redraw)
-        self._content.bind("<Configure>", self._on_content_resize)
-
-    @property
-    def content(self):
-        return self._content
-
-    def _on_content_resize(self, e):
-        # resize canvas to fit content + padding + border
-        w = e.width + (self._pad + 4) * 2
-        h = e.height + (self._pad + 4) * 2
-        if self._fill:
-            self.config(width=w)
-        else:
-            if self._fixed_h:
-                h = max(h, self._fixed_h)
-            self.config(width=w, height=h)
-        self._redraw(None)
-
-    def _redraw(self, e):
-        self.delete("bg")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        if w < 2 or h < 2:
-            return
-
-        p = self._pad
-
-        # Outer glow border
-        self.create_rectangle(p-2, p-2, w-p+2, h-p+2,
-                              outline=PANEL_BDR2, width=1, tags="bg")
-        # Main bright border
-        self.create_rectangle(p, p, w-p, h-p,
-                              outline=PANEL_BDR, width=2, tags="bg")
-
-        # Gradient fill
-        x1, y1 = p + 2, p + 2
-        x2, y2 = w - p - 2, h - p - 2
-        steps = 30
-        dy = max(1, (y2 - y1) / steps)
-        for i in range(steps):
-            t = i / steps
-            r = int(0x1A + (0x0E - 0x1A) * t)
-            g = int(0x10 + (0x0E - 0x10) * t)
-            b = int(0x50 + (0x30 - 0x50) * t)
-            color = f"#{max(0,r):02x}{max(0,g):02x}{max(0,b):02x}"
-            cy = y1 + i * dy
-            self.create_rectangle(x1, cy, x2, min(cy + dy + 1, y2),
-                                  fill=color, outline=color, tags="bg")
-
-        # Corner accents (small L-shaped brackets)
-        sz = 8
-        for cx, cy, dx, dy_c in [(x1, y1, 1, 1), (x2, y1, -1, 1),
-                                   (x1, y2, 1, -1), (x2, y2, -1, -1)]:
-            self.create_line(cx, cy, cx + sz*dx, cy, fill=CYAN, width=1, tags="bg")
-            self.create_line(cx, cy, cx, cy + sz*dy_c, fill=CYAN, width=1, tags="bg")
-
-        # Reposition content on top of gradient
-        self.itemconfig(self._content_win, width=max(1, w - (p+4)*2))
-        if self._fill:
-            self.itemconfig(self._content_win, height=max(1, h - (p+4)*2))
-        self.tag_lower("bg")
-
-
-class GlowLabel(tk.Canvas):
-    """Text label with a soft glow effect behind it."""
-
-    def __init__(self, parent, text, font=FONT_UI, fg=CYAN, glow_color=None,
-                 bg_color=BG, **kw):
-        self._text = text
-        self._font = font
-        self._fg = fg
-        self._glow = glow_color or GLOW
-        super().__init__(parent, bg=bg_color, bd=0, highlightthickness=0,
-                         height=28, **kw)
-        self.bind("<Configure>", self._draw)
-
-    def _draw(self, e=None):
-        self.delete("all")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        y = h // 2
-
-        # Decorative line across full width
-        self.create_line(0, y, w, y, fill=DIM2, width=1)
-
-        # Measure text to draw background patch behind it
-        tid = self.create_text(0, 0, text=self._text, font=self._font, anchor="nw")
-        bbox = self.bbox(tid)
-        self.delete(tid)
-        tw = bbox[2] - bbox[0] + 16 if bbox else 100
-
-        # Background patch to cover the line
-        self.create_rectangle(0, 0, tw, h, fill=self.cget("bg"), outline="", tags="patch")
-
-        # Glow layers
-        for offset, alpha_hex in [(2, "44"), (1, "77")]:
-            gc = self._glow
-            for dx, dy in [(-offset, 0), (offset, 0), (0, -offset), (0, offset)]:
-                self.create_text(8 + dx, y + dy, text=self._text,
-                                 font=self._font, fill=gc, anchor="w")
-
-        # Main text
-        self.create_text(8, y, text=self._text, font=self._font,
-                         fill=self._fg, anchor="w")
-
-
-class HealthBar(tk.Canvas):
-    """Game-style segmented progress bar."""
-
-    SEGMENTS = 20
-    SEG_GAP = 2
-
-    def __init__(self, parent, width=200, height=18, **kw):
-        super().__init__(parent, width=width, height=height, bg=BG,
-                         bd=0, highlightthickness=0, **kw)
-        self._fill = 0.0  # 0.0 to 1.0
-        self._animating = False
-        self._anim_id = None
-        self.bind("<Configure>", lambda e: self._draw())
-
-    def _draw(self):
-        self.delete("all")
-        w = self.winfo_width()
-        h = self.winfo_height()
-
-        # Trough border
-        self.create_rectangle(0, 0, w-1, h-1, outline=DIM2, width=1)
-
-        seg_w = (w - 4 - (self.SEGMENTS - 1) * self.SEG_GAP) / self.SEGMENTS
-        filled = int(self._fill * self.SEGMENTS)
-
-        for i in range(self.SEGMENTS):
-            x1 = 2 + i * (seg_w + self.SEG_GAP)
-            x2 = x1 + seg_w
-            if i < filled:
-                # Gradient within each segment
-                color = ORANGE if i < self.SEGMENTS * 0.7 else WARN
-                self.create_rectangle(x1, 3, x2, h-3, fill=color, outline="")
-                # Highlight on top half
-                self.create_rectangle(x1, 3, x2, h//2, fill=ORANGE_H, outline="")
-            else:
-                self.create_rectangle(x1, 3, x2, h-3, fill="#0A0A20", outline="")
-
-    def start_indeterminate(self):
-        self._animating = True
-        self._bounce_pos = 0
-        self._bounce_dir = 1
-        self._animate()
-
-    def _animate(self):
-        if not self._animating:
-            return
-        self.delete("all")
-        w = self.winfo_width()
-        h = self.winfo_height()
-        self.create_rectangle(0, 0, w-1, h-1, outline=DIM2, width=1)
-
-        seg_w = (w - 4 - (self.SEGMENTS - 1) * self.SEG_GAP) / self.SEGMENTS
-
-        # Moving highlight of 5 segments
-        highlight_width = 5
-        for i in range(self.SEGMENTS):
-            x1 = 2 + i * (seg_w + self.SEG_GAP)
-            x2 = x1 + seg_w
-            dist = abs(i - self._bounce_pos)
-            if dist < highlight_width:
-                intensity = 1.0 - (dist / highlight_width)
-                r = int(0x0A + (0xFF - 0x0A) * intensity)
-                g = int(0x0A + (0x66 - 0x0A) * intensity)
-                b = 0x20
-                color = f"#{r:02x}{g:02x}{b:02x}"
-                self.create_rectangle(x1, 3, x2, h-3, fill=color, outline="")
-                # Top highlight
-                rh = min(255, int(r * 1.2))
-                gh = min(255, int(g * 1.2))
-                self.create_rectangle(x1, 3, x2, h//2,
-                                      fill=f"#{rh:02x}{gh:02x}{b:02x}", outline="")
-            else:
-                self.create_rectangle(x1, 3, x2, h-3, fill="#0A0A20", outline="")
-
-        self._bounce_pos += self._bounce_dir * 0.6
-        if self._bounce_pos >= self.SEGMENTS - 1:
-            self._bounce_dir = -1
-        elif self._bounce_pos <= 0:
-            self._bounce_dir = 1
-
-        self._anim_id = self.after(40, self._animate)
-
-    def stop(self):
-        self._animating = False
-        if self._anim_id:
-            self.after_cancel(self._anim_id)
-            self._anim_id = None
-        self._fill = 0.0
-        self._draw()
-
-
-class RetroBtn(tk.Frame):
-    """PS1-style button with gradient fill and glow hover."""
-
-    def __init__(self, parent, text, command, style="primary", width=None, **kw):
-        super().__init__(parent, bg=BG, **kw)
-        self._text = text
-        self._command = command
-        self._style = style
-        self._enabled = True
-
-        cfg = {
-            "primary": (ORANGE, "#000000", ORANGE_H, ORANGE_D),
-            "ghost":   (PANEL_TOP, DIM, "#1E1660", "#0C0C25"),
-            "danger":  (ERROR, "#000000", "#FF5566", "#CC1133"),
-        }
-        self._bg_c, self._fg, self._hover, self._press_c = cfg[style]
-
-        tw = len(text) * 8 + 28
-        th = 32
-        if width:
-            tw = width
-
-        self._cv = tk.Canvas(self, width=tw, height=th, bg=BG,
-                             bd=0, highlightthickness=0, cursor="hand2")
-        self._cv.pack()
-        self._tw = tw
-        self._th = th
-
-        self._cv.bind("<Enter>",          self._on_enter)
-        self._cv.bind("<Leave>",          self._on_leave)
-        self._cv.bind("<Button-1>",       self._on_press)
-        self._cv.bind("<ButtonRelease-1>", self._on_release)
-        self._cv.bind("<Map>",            lambda e: self._draw(self._bg_c))
-
-    def _draw(self, base_color, pressed=False):
-        cv = self._cv
-        cv.delete("all")
-        w, h = self._tw, self._th
-
-        if pressed:
-            cv.create_rectangle(1, 1, w-1, h-1, outline=DIM2, width=1)
-            cv.create_rectangle(2, 2, w-2, h-2, fill=self._press_c, outline="")
-            cv.create_text(w//2 + 1, h//2 + 1, text=self._text,
-                           font=FONT_UI, fill=self._fg)
-        else:
-            if self._style == "primary" and self._enabled:
-                cv.create_rectangle(0, 0, w, h, outline=ORANGE_D, width=1)
-            bdr = PANEL_BDR if self._style == "ghost" else (
-                "#FFFFFF" if base_color == self._hover else "#DDAA44")
-            cv.create_rectangle(1, 1, w-2, h-2, outline=bdr, width=1)
-
-            for i in range(h - 4):
-                t = i / max(1, h - 4)
-                r0 = int(base_color[1:3], 16)
-                g0 = int(base_color[3:5], 16)
-                b0 = int(base_color[5:7], 16)
-                factor = (1.2 - t * 0.4) if t < 0.5 else (1.0 - (t - 0.5) * 0.6)
-                r = min(255, int(r0 * factor))
-                g = min(255, int(g0 * factor))
-                b = min(255, int(b0 * factor))
-                cv.create_line(2, 2 + i, w - 2, 2 + i,
-                               fill=f"#{r:02x}{g:02x}{b:02x}")
-            cv.create_text(w//2, h//2, text=self._text,
-                           font=FONT_UI, fill=self._fg)
-
-    def _on_enter(self, e):
-        if self._enabled:
-            self._draw(self._hover)
-
-    def _on_leave(self, e):
-        if self._enabled:
-            self._draw(self._bg_c)
-
-    def _on_press(self, e):
-        if not self._enabled:
-            return
-        self._draw(self._press_c, pressed=True)
-        play("Tink")
-        self.after(80, self._command)
-
-    def _on_release(self, e):
-        if self._enabled:
-            self._draw(self._bg_c)
-
-    def disable(self, label=None):
-        self._enabled = False
-        if label:
-            self._text = label
-        self._cv.config(cursor="arrow")
-        cv = self._cv
-        cv.delete("all")
-        w, h = self._tw, self._th
-        cv.create_rectangle(1, 1, w-2, h-2, outline=DIM2, width=1)
-        cv.create_rectangle(2, 2, w-2, h-2, fill="#111130", outline="")
-        cv.create_text(w//2, h//2, text=self._text, font=FONT_UI, fill=DIM2)
-
-    def enable(self, label=None):
-        self._enabled = True
-        if label:
-            self._text = label
-        self._cv.config(cursor="hand2")
-        self._draw(self._bg_c)
-
-
-class Chip(tk.Label):
-    """Small clickable option chip; lit cyan when selected. With check=True it
-    renders as a [x] / [ ] checkbox."""
-
-    def __init__(self, parent, text, command, check=False):
-        super().__init__(parent, font=FONT_XS, padx=8, pady=3, bd=0,
-                         cursor="hand2")
-        self._label = text
-        self._check = check
-        self._selected = False
-        self._enabled = True
-        self.bind("<Button-1>", lambda e: self._enabled and command())
-        self.bind("<Enter>", lambda e: self._hover(True))
-        self.bind("<Leave>", lambda e: self._hover(False))
-        self._render()
-
-    def set_selected(self, on):
-        self._selected = on
-        self._render()
-
-    def set_enabled(self, on):
-        self._enabled = on
-        self.config(cursor="hand2" if on else "arrow")
-        self._render()
-
-    def _hover(self, inside):
-        if self._enabled and not self._selected:
-            self.config(fg=MAGENTA if inside else DIM)
-
-    def _render(self):
-        text = self._label
-        if self._check:
-            text = ("[x] " if self._selected else "[ ] ") + text
-        if not self._enabled:
-            bg, fg = PANEL_BOT, (CYAN_D if self._selected else DIM2)
-        elif self._selected:
-            bg, fg = CYAN, "#000000"
-        else:
-            bg, fg = PANEL_TOP, DIM
-        self.config(text=text, bg=bg, fg=fg)
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-#  MAIN APP
-# ═══════════════════════════════════════════════════════════════════════════════
-
-BaseClass = TkinterDnD.Tk if HAS_DND else tk.Tk
-
-LOG_PANEL_H     = 200   # console panel's preferred height
-LOG_PANEL_MIN_H = 80    # smallest it shrinks to on short screens
-
-class App(BaseClass):
-    def __init__(self):
-        super().__init__()
-        self.title("CHDMAN")
-        self.configure(bg=BG)
-        self.resizable(True, True)
-        self._build_menu()
-
-        self.jobs       = []
-        self.out_folder = tk.StringVar()
-        self._running   = False
-        self._row_index = 0
-        self._muted     = False
-        self._pulse_id  = None
-        self._current_proc = None
-        self.settings    = load_settings()
-        self.disc_mode   = "auto"
-        self.hash_source = False
-        self.verify_chd  = False
-
-        self._build_header()
-        self._build_queue()
-        self._build_output_folder()
-        self._build_options()
-        self._build_run()
-        self._build_log()
-        self._build_hud()
-
-        if HAS_DND:
-            self.drop_target_register(DND_FILES)
-            self.dnd_bind("<<Drop>>", self._on_drop)
-
-        start_music()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        # Cmd+Q / CHDMAN → Quit bypasses WM_DELETE_WINDOW on macOS, which left
-        # the afplay music process running after the app exited.
-        self.createcommand("::tk::mac::Quit", self._on_close)
-        atexit.register(stop_music)
-        self.after(300, self._run_prereq_check)
-        self._fit_to_screen()
-
-    def _fit_to_screen(self):
-        # The full layout can be taller than the usable screen height (e.g. on
-        # a 14" MacBook). A minsize above the screen's max window height makes
-        # Tk on macOS collapse the window, so clamp both to what fits; the
-        # console panel absorbs the difference.
-        self.update_idletasks()
-        max_h = self.maxsize()[1]
-        req_w, req_h = max(720, self.winfo_reqwidth()), self.winfo_reqheight()
-        shrinkable = LOG_PANEL_H - LOG_PANEL_MIN_H
-        h = min(req_h, max_h)
-        self.minsize(720, min(req_h - shrinkable, max_h))
-        self.geometry(f"{req_w}x{h}")
-
-    # ── Header ────────────────────────────────────────────────────────────────
-    def _build_header(self):
-        BANNER_H = 140
-        self._banner_pil = None
-
-        if HAS_PIL:
-            try:
-                self._banner_pil = Image.open(resource_path("Picture.jpg"))
-            except Exception:
-                pass
-
-        canvas = tk.Canvas(self, height=BANNER_H, bd=0, highlightthickness=0, bg=BG)
-        canvas.pack(fill="x")
-        self._banner_canvas = canvas
-        self._banner_h = BANNER_H
-        self._banner_photo = None
-        canvas.bind("<Configure>", self._redraw_banner)
-
-    def _redraw_banner(self, e=None):
-        canvas = self._banner_canvas
-        w = canvas.winfo_width()
-        h = self._banner_h
-        if w < 2:
-            return
-        canvas.delete("all")
-
-        if self._banner_pil and HAS_PIL:
-            try:
-                resample = getattr(Image, "Resampling", Image).LANCZOS
-                img = self._banner_pil.resize((w, h), resample)
-                img = ImageEnhance.Brightness(img).enhance(0.35)
-                img = img.filter(ImageFilter.GaussianBlur(radius=2))
-
-                vignette = Image.new("L", (w, h), 0)
-                draw = ImageDraw.Draw(vignette)
-                max_i = min(w // 2, h // 2)
-                for i in range(max_i):
-                    alpha = int(255 * (i / max_i))
-                    draw.rectangle([i, i, w - i - 1, h - i - 1], outline=alpha)
-                img = Image.composite(img, Image.new("RGB", img.size, "#050318"), vignette)
-
-                self._banner_photo = ImageTk.PhotoImage(img)
-                canvas.create_image(0, 0, anchor="nw", image=self._banner_photo)
-            except Exception:
-                pass
-
-        # Bottom gradient fade
-        for i in range(30):
-            r = int(0x0B * (1 - i/30))
-            g = int(0x08 * (1 - i/30))
-            b = int(0x20 * (1 - i/30))
-            y = h - 30 + i
-            canvas.create_line(0, y, w, y, fill=f"#{r:02x}{g:02x}{max(1,b):02x}")
-
-        # Glow title
-        tx, ty = 24, h // 2 - 16
-        for dx, dy, c in [(-2,0,GLOW),(2,0,GLOW),(0,-2,GLOW),(0,2,GLOW),
-                           (-1,-1,GLOW),(1,1,GLOW)]:
-            canvas.create_text(tx+dx, ty+dy, text="CHDMAN  CREATECD",
-                               font=FONT_TITLE, fill=c, anchor="w")
-        canvas.create_text(tx, ty, text="CHDMAN  CREATECD",
-                           font=FONT_TITLE, fill=ORANGE, anchor="w")
-        canvas.create_text(tx + 2, ty + 30, text="BATCH DISC IMAGE CONVERTER",
-                           font=FONT_XS, fill=TEXT, anchor="w")
-
-        # Lines
-        canvas.create_line(0, 0, w, 0, fill=ORANGE, width=4)
-        canvas.create_line(0, h-1, w, h-1, fill=CYAN, width=2)
-
-    # ── Queue ─────────────────────────────────────────────────────────────────
-    def _build_queue(self):
-        wrap = tk.Frame(self, bg=BG, padx=20, pady=10)
-        wrap.pack(fill="x")
-
-        # Section header with glow
-        hdr = tk.Frame(wrap, bg=BG)
-        hdr.pack(fill="x", pady=(0, 10))
-        GlowLabel(hdr, "[ QUEUE ]", font=FONT_UI, fg=CYAN).pack(
-            side="left", fill="x", expand=True)
-        RetroBtn(hdr, "  + ADD FILES  ", self._add_files,
-                 style="ghost").pack(side="right")
-
-        # Panel
-        self._queue_panel = GradientPanel(wrap, height=210)
-        self._queue_panel.pack(fill="x")
-
-        inner = self._queue_panel.content
-
-        self._queue_canvas = tk.Canvas(inner, bg=PANEL_BOT, bd=0,
-                                       highlightthickness=0, height=180)
-        sb = ttk.Scrollbar(inner, orient="vertical",
-                           command=self._queue_canvas.yview)
-        self._queue_canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self._queue_canvas.pack(side="left", fill="both", expand=True)
-
-        self._queue_frame = tk.Frame(self._queue_canvas, bg=PANEL_BOT)
-        self._queue_win = self._queue_canvas.create_window(
-            (0, 0), window=self._queue_frame, anchor="nw")
-        self._queue_frame.bind("<Configure>", lambda e:
-            self._queue_canvas.configure(
-                scrollregion=self._queue_canvas.bbox("all")))
-        self._queue_canvas.bind("<Configure>", lambda e:
-            self._queue_canvas.itemconfig(self._queue_win, width=e.width))
-
-        self._empty_lbl = tk.Label(
-            self._queue_frame,
-            text="\n  //  DROP .CUE / .ISO FILES HERE  //\n\n  or click  [ + ADD FILES ]\n",
-            bg=PANEL_BOT, fg=DIM, font=FONT_SM)
-        self._empty_lbl.pack(expand=True, pady=20)
-
-    # ── Output folder ─────────────────────────────────────────────────────────
-    def _build_output_folder(self):
-        wrap = tk.Frame(self, bg=BG, padx=20, pady=10)
-        wrap.pack(fill="x")
-
-        GlowLabel(wrap, "[ OUTPUT FOLDER ]", font=FONT_UI, fg=CYAN).pack(
-            fill="x", pady=(0, 4))
-        tk.Label(wrap, text="  leave empty to save .chd next to each input file",
-                 bg=BG, fg=DIM2, font=FONT_XS).pack(anchor="w", pady=(0, 8))
-
-        panel = GradientPanel(wrap, height=50)
-        panel.pack(fill="x")
-        inner = panel.content
-
-        entry = tk.Entry(inner, textvariable=self.out_folder,
-                         bg=PANEL_BOT, fg=TEXT, font=FONT_SM,
-                         insertbackground=ORANGE, bd=0, highlightthickness=0)
-        entry.pack(side="left", fill="x", expand=True, padx=(6, 0), pady=4)
-
-        for label, cmd in [("BROWSE", self._pick_folder),
-                           ("CLEAR",  lambda: self.out_folder.set(""))]:
-            b = tk.Label(inner, text=label, bg=PANEL_BOT, fg=CYAN,
-                         font=FONT_XS, padx=10, cursor="hand2")
-            b.pack(side="right")
-            b.bind("<Button-1>", lambda e, c=cmd: c())
-            b.bind("<Enter>",    lambda e, w=b: w.config(fg=MAGENTA))
-            b.bind("<Leave>",    lambda e, w=b: w.config(fg=CYAN))
-
-    # ── Options ───────────────────────────────────────────────────────────────
-    def _build_options(self):
-        row = tk.Frame(self, bg=BG, padx=20)
-        row.pack(fill="x", pady=(0, 10))
-
-        tk.Label(row, text="MODE", bg=BG, fg=CYAN, font=FONT_HUD).pack(
-            side="left", padx=(0, 8))
-        self._mode_chips = {}
-        for mode in DISC_MODES:
-            chip = Chip(row, mode.upper(), lambda m=mode: self._set_disc_mode(m))
-            chip.pack(side="left", padx=(0, 4))
-            self._mode_chips[mode] = chip
-
-        self._verify_chip = Chip(row, "VERIFY CHD", self._toggle_verify, check=True)
-        self._verify_chip.pack(side="right")
-        self._hash_chip = Chip(row, "HASH SOURCE", self._toggle_hash, check=True)
-        self._hash_chip.pack(side="right", padx=(0, 6))
-
-        self._set_disc_mode(self.disc_mode)
-
-    def _set_disc_mode(self, mode):
-        self.disc_mode = mode
-        for m, chip in self._mode_chips.items():
-            chip.set_selected(m == mode)
-        for job in self.jobs:
-            if job["status"] == "pending":
-                self._update_job_mode(job)
-
-    def _toggle_hash(self):
-        self.hash_source = not self.hash_source
-        self._hash_chip.set_selected(self.hash_source)
-
-    def _toggle_verify(self):
-        self.verify_chd = not self.verify_chd
-        self._verify_chip.set_selected(self.verify_chd)
-
-    def _set_options_enabled(self, on):
-        for chip in (*self._mode_chips.values(), self._hash_chip, self._verify_chip):
-            chip.set_enabled(on)
-
-    def _update_job_mode(self, job):
-        cmd = resolve_command(job["cue"], self.disc_mode)
-        job["cmd"] = cmd
-        job["mode_lbl"].config(text="DVD" if cmd == "createdvd" else "CD",
-                               fg=MAGENTA if cmd == "createdvd" else CYAN_D)
-
-    # ── Run bar ───────────────────────────────────────────────────────────────
-    def _build_run(self):
-        # Decorative divider
-        div = tk.Canvas(self, height=6, bg=BG, bd=0, highlightthickness=0)
-        div.pack(fill="x", padx=20)
-        div.bind("<Configure>", lambda e: (
-            div.delete("all"),
-            div.create_line(0, 3, e.width, 3, fill=DIM2, width=1),
-            div.create_line(0, 4, e.width, 4, fill=PANEL_BDR2, width=1)
-        ))
-
-        row = tk.Frame(self, bg=BG, padx=20, pady=12)
-        row.pack(fill="x")
-
-        self.run_btn = RetroBtn(row, "  CONVERT ALL  ", self._run_all, width=180)
-        self.run_btn.pack(side="left")
-
-        clr = RetroBtn(row, " CLEAR DONE ", self._clear_done, style="ghost")
-        clr.pack(side="left", padx=(10, 0))
-
-        self._mute_btn = RetroBtn(row, " MUSIC ON ", self._toggle_mute,
-                                  style="ghost")
-        self._mute_btn.pack(side="right")
-
-        RetroBtn(row, " INSTALL CHDMAN ", self._install_chdman,
-                 style="ghost").pack(side="right", padx=(0, 8))
-
-        self.status_lbl = tk.Label(row, text="", bg=BG, fg=DIM, font=FONT_SM)
-        self.status_lbl.pack(side="left", padx=14)
-
-        # Health bar — full width row below buttons
-        self.progress = HealthBar(self, height=10)
-        self.progress.pack(fill="x", padx=20, pady=(0, 6))
-
-    # ── Log ───────────────────────────────────────────────────────────────────
-    def _build_log(self):
-        wrap = tk.Frame(self, bg=BG, padx=20, pady=4)
-        wrap.pack(fill="both", expand=True)
-
-        GlowLabel(wrap, "[ CONSOLE OUTPUT ]", font=FONT_UI, fg=CYAN).pack(
-            fill="x", pady=(0, 8))
-
-        log_panel = GradientPanel(wrap, height=LOG_PANEL_H, fill=True)
-        log_panel.pack(fill="both", expand=True)
-
-        self.log = tk.Text(log_panel.content, height=10, width=72,
-                           bg="#050318", fg="#9999DD",
-                           font=FONT_LOG, bd=0,
-                           highlightthickness=0,
-                           selectbackground=ORANGE,
-                           insertbackground=ORANGE,
-                           state="disabled", padx=8, pady=6)
-        self.log.pack(fill="both", expand=True)
-        self.log.tag_config("ok",  foreground=SUCCESS)
-        self.log.tag_config("err", foreground=ERROR)
-        self.log.tag_config("dim", foreground=DIM)
-        self.log.tag_config("hdr", foreground=ORANGE, font=("Courier New", 11, "bold"))
-
-    # ── HUD bar ───────────────────────────────────────────────────────────────
-    def _build_hud(self):
-        hud = tk.Canvas(self, height=28, bg=BG_DEEP, bd=0, highlightthickness=0)
-        # Pack ahead of everything else: when the window is shorter than the
-        # layout, pack squeezes the last-packed widgets first, so this keeps
-        # the status bar intact and lets the console shrink instead.
-        hud.pack(fill="x", side="bottom", before=self._banner_canvas)
-        self._hud = hud
-
-        # Top line
-        hud.create_line(0, 0, 4000, 0, fill=ORANGE, width=3)
-
-        self._hud_items = {}
-        hud.bind("<Configure>", lambda e: self._update_hud())
-        self._update_hud()
-
-    def _update_hud(self):
-        hud = self._hud
-        hud.delete("stats")
-        total  = len(self.jobs)
-        done   = sum(1 for j in self.jobs if j["status"] == "done")
-        failed = sum(1 for j in self.jobs if j["status"] == "failed")
-        conv   = sum(1 for j in self.jobs if j["status"] == "converting")
-        pend   = sum(1 for j in self.jobs if j["status"] == "pending")
-
-        x = 16
-        for label, val, color in [
-            ("FILES", total, TEXT),
-            ("PENDING", pend, DIM),
-            ("ACTIVE", conv, ORANGE),
-            ("DONE", done, SUCCESS),
-            ("FAILED", failed, ERROR),
-        ]:
-            hud.create_text(x, 15, text=f"{label}:", font=FONT_HUD,
-                            fill=DIM2, anchor="w", tags="stats")
-            x += len(label) * 7 + 8
-            hud.create_text(x, 15, text=str(val), font=FONT_HUD,
-                            fill=color, anchor="w", tags="stats")
-            x += 30
-
-        # Version on right edge
-        right = max(hud.winfo_width() - 16, 700)
-        hud.create_text(right, 15, text=f"v{VERSION}", font=FONT_HUD,
-                        fill=DIM2, anchor="e", tags="stats")
-
-    # ── File adding ───────────────────────────────────────────────────────────
-    def _add_files(self):
-        paths = filedialog.askopenfilenames(
-            title="Select CUE / ISO files",
-            filetypes=[("Disc images", "*.cue *.iso"), ("CUE files", "*.cue"),
-                       ("ISO files", "*.iso"), ("All files", "*.*")])
-        for p in paths:
-            self._enqueue(p)
-
-    def _pick_folder(self):
-        d = filedialog.askdirectory(title="Select output folder")
-        if d:
-            self.out_folder.set(d)
-
-    def _on_drop(self, event):
-        for path in parse_drop_data(event.data):
-            if os.path.isdir(path):
-                # Scan dropped folder for disc images
-                for root, _, files in os.walk(path):
-                    for f in sorted(files):
-                        if f.lower().endswith((".cue", ".iso")):
-                            self._enqueue(os.path.join(root, f))
-            elif path.lower().endswith((".cue", ".iso")):
-                self._enqueue(path)
-
-    def _enqueue(self, cue_path):
-        if any(j["cue"] == cue_path for j in self.jobs):
-            return
-
-        job = {"cue": cue_path, "status": "pending"}
-        self.jobs.append(job)
-        self._empty_lbl.pack_forget()
-
-        row_bg = "#111140" if self._row_index % 2 else PANEL_BOT
-        self._row_index += 1
-
-        row = tk.Frame(self._queue_frame, bg=row_bg)
-        row.pack(fill="x")
-        job["row"] = row
-
-        # Colored left status strip
-        strip = tk.Frame(row, bg=STATUS_STRIP["pending"], width=4)
-        strip.pack(side="left", fill="y")
-        strip.pack_propagate(False)
-        job["strip"] = strip
-
-        # Status badge
-        icon, color = STATUS_META["pending"]
-        job["icon_lbl"] = tk.Label(row, text=icon, bg=row_bg, fg=color,
-                                   font=("Courier New", 10, "bold"), width=6)
-        job["icon_lbl"].pack(side="left", padx=(4, 0))
-
-        # CD / DVD tag — which chdman command this file will use
-        job["mode_lbl"] = tk.Label(row, bg=row_bg, font=FONT_HUD, width=4)
-        job["mode_lbl"].pack(side="left")
-        self._update_job_mode(job)
-
-        # Filename
-        name = os.path.basename(cue_path)
-        job["name_lbl"] = tk.Label(row, text=name, bg=row_bg, fg=TEXT,
-                                   font=FONT_SM, anchor="w")
-        job["name_lbl"].pack(side="left", fill="x", expand=True, padx=6, pady=6)
-
-        # Directory
-        d = os.path.dirname(cue_path)
-        if len(d) > 35:
-            d = "..." + d[-34:]
-        tk.Label(row, text=d, bg=row_bg, fg=DIM2,
-                 font=FONT_XS, anchor="e").pack(side="left", padx=(0, 6))
-
-        # Remove button
-        rm = tk.Label(row, text=" X ", bg=row_bg, fg=DIM,
-                      font=FONT_XS, cursor="hand2")
-        rm.pack(side="right", padx=4)
-        rm.bind("<Button-1>", lambda e, j=job: self._remove_job(j))
-        rm.bind("<Enter>",    lambda e: rm.config(fg=ERROR))
-        rm.bind("<Leave>",    lambda e: rm.config(fg=DIM))
-
-        sep = tk.Frame(self._queue_frame, bg=DIM2, height=1)
-        sep.pack(fill="x")
-        job["sep"] = sep
-        self._update_hud()
-
-    def _remove_job(self, job):
-        if job["status"] == "converting":
-            return
-        job["row"].destroy()
-        job["sep"].destroy()
-        self.jobs.remove(job)
-        if not self.jobs:
-            self._empty_lbl.pack(expand=True, pady=20)
-        self._update_hud()
-
-    def _clear_done(self):
-        for job in [j for j in self.jobs if j["status"] in ("done", "failed")]:
-            self._remove_job(job)
-
-    # ── Status helpers ────────────────────────────────────────────────────────
-    def _set_job_status(self, job, status):
-        job["status"] = status
-        icon, color = STATUS_META[status]
-        job["icon_lbl"].config(text=icon, fg=color)
-        job["strip"].config(bg=STATUS_STRIP[status])
-        self._update_hud()
-
-    def _set_status(self, text, color=DIM):
-        self.status_lbl.config(text=text, fg=color)
-
-    def _log(self, text, tag=None):
-        self.log.configure(state="normal")
-        self.log.insert("end", text, tag or "")
-        self.log.see("end")
-        self.log.configure(state="disabled")
-
-    # ── Pulse animation for converting jobs ───────────────────────────────────
-    def _start_pulse(self):
-        self._pulse_state = True
-        self._pulse()
-
-    def _pulse(self):
-        if not self._running:
-            return
-        self._pulse_state = not self._pulse_state
-        for job in self.jobs:
-            if job["status"] == "converting":
-                txt = " >>> " if self._pulse_state else " >>  "
-                job["icon_lbl"].config(text=txt)
-        self._pulse_id = self.after(500, self._pulse)
-
-    def _stop_pulse(self):
-        if self._pulse_id:
-            self.after_cancel(self._pulse_id)
-            self._pulse_id = None
-
-    # ── Conversion ────────────────────────────────────────────────────────────
-    def _derive_out(self, cue):
-        folder = self.out_folder.get().strip()
-        base   = os.path.splitext(os.path.basename(cue))[0]
-        return os.path.join(folder if folder else os.path.dirname(cue),
-                            base + ".chd")
-
-    def _run_all(self):
-        pending = [j for j in self.jobs if j["status"] == "pending"]
-        if not pending:
-            return
-        self._running = True
-        self._set_options_enabled(False)
-        self.run_btn.disable("  RUNNING...  ")
-        self.progress.start_indeterminate()
-        self.log.configure(state="normal")
-        self.log.delete("1.0", "end")
-        self.log.configure(state="disabled")
-        self._start_pulse()
-        self._convert_next(pending)
-
-    def _convert_next(self, queue):
-        if not queue:
-            self._finish_all()
-            return
-        job, rest = queue[0], queue[1:]
-        self._set_job_status(job, "converting")
-        self._set_status(f">> {os.path.basename(job['cue'])}", ORANGE)
-        out = self._derive_out(job["cue"])
-        self._log(f"\n{'='*60}\n", "dim")
-        self._log(f"  FILE : {os.path.basename(job['cue'])}\n", "hdr")
-        self._log(f"  IN   : {job['cue']}\n", "dim")
-        self._log(f"  OUT  : {out}\n", "dim")
-        self._log(f"  MODE : {job['cmd']}\n", "dim")
-        self._log(f"{'='*60}\n\n", "dim")
-        opts = {"hash": self.hash_source, "verify": self.verify_chd}
-        threading.Thread(target=self._worker, args=(job, out, rest, opts),
-                         daemon=True).start()
-
-    # Worker-thread helpers: UI updates go through self.after().
-    def _wlog(self, text, tag=None):
-        self.after(0, self._log, text, tag)
-
-    def _wstatus(self, text, color=DIM):
-        self.after(0, self._set_status, text, color)
-
-    def _worker(self, job, out, rest, opts):
-        name = os.path.basename(job["cue"])
-        ok = True
+def reveal_in_file_manager(path):
+    """Show path selected in Finder / the file manager."""
+    if IS_MAC:
+        subprocess.Popen(["open", "-R", path])
+        return
+    if IS_LINUX and shutil.which("gdbus"):
+        uri = QUrl.fromLocalFile(path).toString()
         try:
-            if opts["hash"]:
-                self._wstatus(f">> HASHING {name}", CYAN)
-                self._hash_sources(job["cue"])
+            subprocess.run(
+                ["gdbus", "call", "--session",
+                 "--dest", "org.freedesktop.FileManager1",
+                 "--object-path", "/org/freedesktop/FileManager1",
+                 "--method", "org.freedesktop.FileManager1.ShowItems",
+                 f"['{uri}']", ""],
+                check=True, timeout=5,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
 
-            if os.path.exists(out):
-                self._wlog("  >> SKIPPED CONVERSION — output file already exists\n", "ok")
-            else:
-                self._wstatus(f">> {name}", ORANGE)
-                out_dir = os.path.dirname(out)
-                if out_dir:
-                    os.makedirs(out_dir, exist_ok=True)
-                # Re-resolve chdman each run, in case it was just installed
-                code = self._run_chdman([job["cmd"], "-i", job["cue"], "-o", out])
-                ok = code == 0
-                if not ok:
-                    self._wlog(f"\n  !! FAILED (exit {code})\n", "err")
 
-            if ok and opts["verify"]:
-                self._wstatus(f">> VERIFYING {os.path.basename(out)}", CYAN)
-                self._wlog("\n  >> VERIFYING CHD\n", "hdr")
-                code = self._run_chdman(["verify", "-i", out])
-                ok = code == 0
-                if ok:
-                    self._wlog("  >> VERIFIED — CHD data matches its SHA-1\n", "ok")
-                else:
-                    self._wlog(f"  !! VERIFY FAILED (exit {code}) — CHD may be corrupt\n", "err")
+# ═══════════════════════════════════════════════════════════════════════════════
+#  QUEUE MODEL
+# ═══════════════════════════════════════════════════════════════════════════════
 
-            if ok:
-                self._wlog("\n  >> DONE\n", "ok")
-                self.after(0, play, "Ping")
-        except FileNotFoundError:
-            ok = False
-            self._wlog("  !! ERROR: 'chdman' not found — click INSTALL CHDMAN\n", "err")
-        except OSError as e:
-            ok = False
-            self._wlog(f"  !! ERROR: {e}\n", "err")
-        finally:
-            self._current_proc = None
-            if not ok:
-                self.after(0, play, "Basso")
-            self.after(0, self._set_job_status, job, "done" if ok else "failed")
-            self.after(0, self._convert_next, rest)
+@dataclass
+class Job:
+    path: str
+    status: str = "pending"   # pending, active, done, failed
+    phase: str = ""           # Hashing / Converting / Verifying while active
+    percent: float = 0.0      # progress through the current phase
+    fraction: float = 0.0     # progress through the whole job, 0–1
+    cmd: str = ""
+    output: str = ""
+    note: str = ""
+    in_run: bool = False
 
-    def _run_chdman(self, args):
-        """Run chdman with args, streaming its output to the log. Returns the
-        exit code; raises FileNotFoundError if chdman isn't installed."""
-        proc = subprocess.Popen([find_chdman(), *args], stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
-        self._current_proc = proc
-        for line in proc.stdout:
-            self._wlog("  " + line)
-        return proc.wait()
 
-    def _hash_sources(self, path):
-        """Log size / CRC32 / MD5 / SHA-1 for each source file, for matching
-        against Redump or No-Intro dats. Missing files are reported, not fatal:
-        chdman will fail on them with its own error."""
-        self._wlog("  >> SOURCE CHECKSUMS\n", "hdr")
-        for f in source_files(path):
-            self._wlog(f"  {os.path.basename(f)}\n")
-            try:
-                h = hash_file(f)
-            except OSError as e:
-                self._wlog(f"    !! could not read: {e.strerror}\n", "err")
+COL_NAME, COL_TYPE, COL_FOLDER, COL_STATUS = range(4)
+HEADERS = ("Name", "Type", "Location", "Status")
+
+
+def short_dir(path):
+    d = os.path.dirname(path)
+    home = os.path.expanduser("~")
+    return "~" + d[len(home):] if d == home or d.startswith(home + os.sep) else d
+
+
+class JobModel(QAbstractTableModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.jobs = []
+        self.disc_mode = "auto"
+        self._icons = QFileIconProvider()
+        self._icon_cache = {}
+        self._status_icons = {}
+
+    # Qt model API
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.jobs)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return HEADERS[section]
+        return None
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        job, col = self.jobs[index.row()], index.column()
+        if role == Qt.DisplayRole:
+            if col == COL_NAME:
+                return os.path.basename(job.path)
+            if col == COL_TYPE:
+                return "DVD" if self.command_for(job) == "createdvd" else "CD"
+            if col == COL_FOLDER:
+                return short_dir(job.path)
+            if col == COL_STATUS:
+                return self.status_text(job)
+        elif role == Qt.DecorationRole:
+            if col == COL_NAME:
+                return self._file_icon(job.path)
+            if col == COL_STATUS and job.status != "active":
+                return self._status_icon(job.status)
+        elif role == Qt.ToolTipRole:
+            if col in (COL_NAME, COL_FOLDER):
+                return job.path
+            if col == COL_TYPE:
+                return f"chdman {self.command_for(job)}"
+            if col == COL_STATUS and job.note:
+                return job.note
+        elif role == Qt.ForegroundRole and col in (COL_TYPE, COL_FOLDER):
+            return QApplication.palette().color(QPalette.PlaceholderText)
+        elif role == Qt.TextAlignmentRole and col == COL_TYPE:
+            return int(Qt.AlignCenter)
+        elif role == Qt.UserRole:
+            return job
+        return None
+
+    # Helpers
+    def command_for(self, job):
+        return job.cmd or core.resolve_command(job.path, self.disc_mode)
+
+    @staticmethod
+    def status_text(job):
+        if job.status == "active":
+            return f"{job.phase} {job.percent:.0f}%" if job.phase else "Starting…"
+        if job.status == "done":
+            return job.note if job.note == "Already converted" else "Done"
+        if job.status == "failed":
+            return "Failed"
+        return "Waiting"
+
+    def _file_icon(self, path):
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in self._icon_cache:
+            self._icon_cache[ext] = self._icons.icon(QFileInfo(path))
+        return self._icon_cache[ext]
+
+    def _status_icon(self, status):
+        if status not in self._status_icons:
+            self._status_icons[status] = status_icon(status)
+        return self._status_icons[status]
+
+    def refresh_style(self):
+        """Redraw icons after the system switches light / dark mode."""
+        self._status_icons.clear()
+        self.refresh_all()
+
+    def add(self, paths):
+        known = {j.path for j in self.jobs}
+        new = [Job(p) for p in dict.fromkeys(paths) if p not in known]
+        if new:
+            start = len(self.jobs)
+            self.beginInsertRows(QModelIndex(), start, start + len(new) - 1)
+            self.jobs.extend(new)
+            self.endInsertRows()
+        return new
+
+    def remove(self, jobs):
+        for job in jobs:
+            if job.status == "active" or job not in self.jobs:
                 continue
-            self._wlog(f"    size   {h['size']}\n"
-                       f"    crc32  {h['crc32']}\n"
-                       f"    md5    {h['md5']}\n"
-                       f"    sha1   {h['sha1']}\n", "dim")
-        self._wlog("\n")
+            row = self.jobs.index(job)
+            self.beginRemoveRows(QModelIndex(), row, row)
+            del self.jobs[row]
+            self.endRemoveRows()
 
-    def _finish_all(self):
-        self._running = False
-        self._set_options_enabled(True)
-        self._stop_pulse()
-        self.progress.stop()
-        self.run_btn.enable("  CONVERT ALL  ")
-        done   = sum(1 for j in self.jobs if j["status"] == "done")
-        failed = sum(1 for j in self.jobs if j["status"] == "failed")
-        if failed == 0:
-            self._set_status(f">> ALL {done} DONE!", SUCCESS)
-            play("Hero")
+    def job_changed(self, job):
+        if job in self.jobs:
+            row = self.jobs.index(job)
+            self.dataChanged.emit(self.index(row, 0), self.index(row, len(HEADERS) - 1))
+
+    def refresh_all(self):
+        if self.jobs:
+            self.dataChanged.emit(self.index(0, 0),
+                                  self.index(len(self.jobs) - 1, len(HEADERS) - 1))
+
+    def count(self, status):
+        return sum(1 for j in self.jobs if j.status == status)
+
+
+class StatusDelegate(QStyledItemDelegate):
+    """Draws a native progress bar in the Status cell of the active job."""
+
+    def paint(self, painter, option, index):
+        job = index.data(Qt.UserRole)
+        if job is None or job.status != "active":
+            return super().paint(painter, option, index)
+
+        self.initStyleOption(option, index)
+        widget = option.widget
+        style = widget.style() if widget else QApplication.style()
+        text = option.text
+        option.text = ""
+        style.drawControl(QStyle.CE_ItemViewItem, option, painter, widget)
+
+        # A slim capsule bar in the accent colour, like Finder's copy progress.
+        # (macOS's style can't draw its native bar inside an item view.)
+        rect = option.rect.adjusted(6, 0, -6, 0)
+        text_w = option.fontMetrics.horizontalAdvance("Converting 100%") + 4
+        bar_w = max(30, rect.width() - text_w - 8)
+        bar_h = 6
+        bar = QRect(rect.left(), rect.center().y() - bar_h // 2 + 1, bar_w, bar_h)
+
+        selected = bool(option.state & QStyle.State_Selected)
+        pal = option.palette
+        ink = pal.color(QPalette.HighlightedText if selected else QPalette.Text)
+        track = QColor(ink)
+        track.setAlpha(45)
+        fill = ink if selected else pal.color(QPalette.Highlight)
+
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(track)
+        painter.drawRoundedRect(bar, bar_h / 2, bar_h / 2)
+        done_w = int(bar.width() * max(0.0, min(job.percent, 100.0)) / 100)
+        if done_w > 0:
+            painter.setBrush(fill)
+            painter.drawRoundedRect(QRect(bar.left(), bar.top(), max(done_w, bar_h), bar_h),
+                                    bar_h / 2, bar_h / 2)
+        painter.setPen(ink)
+        painter.drawText(QRect(bar.right() + 8, rect.top(), text_w, rect.height()),
+                         Qt.AlignVCenter | Qt.AlignLeft, text)
+        painter.restore()
+
+
+class QueueView(QTableView):
+    """The queue table. Accepts dropped files and folders, and shows a hint
+    while empty."""
+    files_dropped = Signal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._drag_over = False
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DropOnly)
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setAlternatingRowColors(True)
+        self.setShowGrid(False)
+        self.setWordWrap(False)
+        self.setTextElideMode(Qt.ElideMiddle)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.setIconSize(QSize(16, 16))
+        self.verticalHeader().hide()
+        self.verticalHeader().setDefaultSectionSize(26)
+        self.horizontalHeader().setHighlightSections(False)
+        self.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.setItemDelegateForColumn(COL_STATUS, StatusDelegate(self))
+
+    def setup_columns(self):
+        h = self.horizontalHeader()
+        h.setSectionResizeMode(COL_NAME, QHeaderView.Stretch)
+        h.setSectionResizeMode(COL_TYPE, QHeaderView.Fixed)
+        h.setSectionResizeMode(COL_FOLDER, QHeaderView.Interactive)
+        h.setSectionResizeMode(COL_STATUS, QHeaderView.Fixed)
+        self.setColumnWidth(COL_TYPE, 56)
+        self.setColumnWidth(COL_FOLDER, 220)
+        self.setColumnWidth(COL_STATUS, 200)
+
+    # Drag & drop
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+            self._set_drag(True)
         else:
-            self._set_status(f">> {done} OK  //  {failed} FAILED", ERROR)
-            play("Basso")
-        self._update_hud()
+            e.ignore()
 
-    def _run_prereq_check(self):
-        """Startup check: skipped when the user opted out and everything still
-        passes; shown anyway if a requirement has gone missing."""
-        results = check_prereqs()
-        all_ok = all(ok for _, ok, _, _ in results)
-        if all_ok and self.settings.get("skip_preflight"):
-            return
-        PrereqDialog(self, results)
-
-    def _build_menu(self):
-        # macOS app menu (the "CHDMAN" menu): lets the user run the check on
-        # demand even after hiding it at startup.
-        menubar = tk.Menu(self)
-        app_menu = tk.Menu(menubar, name="apple", tearoff=False)
-        app_menu.add_command(label="Run Pre-flight Check…",
-                             command=lambda: PrereqDialog(self))
-        app_menu.add_separator()
-        menubar.add_cascade(menu=app_menu)
-        self.config(menu=menubar)
-
-    def _install_chdman(self):
-        # Check if chdman is already available
-        found = find_chdman()
-        if found != "chdman" and os.path.isfile(found):
-            self._log(f"\n  ✅ chdman is already installed at: {found}\n", "ok")
-            play("Ping")
-            return
-        # Not found — open Terminal and install via Homebrew
-        script = 'tell application "Terminal" to do script "brew install mame && echo \\"\\n✅ chdman installed! You can close this window.\\""'
-        subprocess.Popen(["osascript", "-e", script])
-
-    def _toggle_mute(self):
-        self._muted = not self._muted
-        if self._muted:
-            stop_music()
-            self._mute_btn._text = " MUSIC OFF "
-            self._mute_btn._draw(self._mute_btn._bg_c)
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
         else:
-            start_music()
-            self._mute_btn._text = " MUSIC ON "
-            self._mute_btn._draw(self._mute_btn._bg_c)
+            e.ignore()
 
-    def _on_close(self):
-        stop_music()
-        # Kill any running conversion so it doesn't linger in the background
-        proc = self._current_proc
+    def dragLeaveEvent(self, e):
+        self._set_drag(False)
+
+    def dropEvent(self, e):
+        self._set_drag(False)
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            e.acceptProposedAction()
+            self.files_dropped.emit(paths)
+
+    def _set_drag(self, on):
+        self._drag_over = on
+        self.viewport().update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        empty = self.model() is None or self.model().rowCount() == 0
+        if not (empty or self._drag_over):
+            return
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.Antialiasing)
+        rect = self.viewport().rect()
+        pal = self.palette()
+        if empty:
+            dim = pal.color(QPalette.PlaceholderText)
+            icon = themed_icon("opticaldisc", "media-optical", "drive-optical")
+            if not icon.isNull():
+                size = 48
+                pm = icon.pixmap(size, size)
+                if IS_MAC:  # SF Symbols are templates: tint to match the text
+                    tinted = QPixmap(pm.size())
+                    tinted.setDevicePixelRatio(pm.devicePixelRatio())
+                    tinted.fill(Qt.transparent)
+                    tp = QPainter(tinted)
+                    tp.drawPixmap(0, 0, pm)
+                    tp.setCompositionMode(QPainter.CompositionMode_SourceIn)
+                    tp.fillRect(tinted.rect(), dim)
+                    tp.end()
+                    pm = tinted
+                p.drawPixmap(rect.center().x() - size // 2, rect.center().y() - 70, pm)
+            title = QFont(self.font())
+            title.setPointSizeF(title.pointSizeF() + 4)
+            title.setWeight(QFont.DemiBold)
+            p.setFont(title)
+            p.setPen(dim)
+            p.drawText(rect.adjusted(0, 0, 0, 0).translated(0, 0),
+                       Qt.AlignCenter, "Drop .cue or .iso files here")
+            p.setFont(self.font())
+            p.drawText(rect.translated(0, 28), Qt.AlignCenter,
+                       "Folders are searched for disc images. Or click Add Files.")
+        if self._drag_over:
+            pen = QPen(pal.color(QPalette.Highlight), 3)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(rect.adjusted(3, 3, -3, -3), 6, 6)
+        p.end()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  CONVERSION WORKER
+# ═══════════════════════════════════════════════════════════════════════════════
+
+PHASE_WEIGHT = {"Hashing": 1, "Converting": 4, "Verifying": 1}
+
+
+class Worker(QObject):
+    """Converts one job on a background thread. Signals are delivered to the
+    main thread, which owns the model."""
+    log = Signal(str, str)                # text, kind
+    progress = Signal(object)             # job
+    finished = Signal(object, str, str)   # job, status, note
+
+    def __init__(self, job, hash_source, verify):
+        super().__init__()
+        self.job = job
+        self.hash_source = hash_source
+        self.verify = verify
+        self.phases = ((["Hashing"] if hash_source else []) + ["Converting"]
+                       + (["Verifying"] if verify else []))
+        self._cancel = threading.Event()
+        self._proc = None
+        self._last_reported = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def wait(self, timeout):
+        self._thread.join(timeout)
+
+    def cancel(self):
+        self._cancel.set()
+        proc = self._proc
         if proc is not None:
             try:
                 proc.terminate()
             except OSError:
                 pass
-        self.destroy()
+
+    def _cancelled(self):
+        return self._cancel.is_set()
+
+    def _report(self, phase, percent):
+        key = (phase, round(percent * 2))   # every half percent
+        if key == self._last_reported:
+            return
+        self._last_reported = key
+        total = sum(PHASE_WEIGHT[p] for p in self.phases)
+        before = sum(PHASE_WEIGHT[p] for p in self.phases[:self.phases.index(phase)])
+        self.job.phase = phase
+        self.job.percent = percent
+        self.job.fraction = (before + PHASE_WEIGHT[phase] * percent / 100) / total
+        self.progress.emit(self.job)
+
+    def _run(self):
+        job = self.job
+        status, note = "done", ""
+        created_output = False
+        try:
+            if self.hash_source:
+                self._report("Hashing", 0)
+                self._hash_sources()
+
+            if os.path.exists(job.output):
+                note = "Already converted"
+                self.log.emit(f"Skipped: {job.output} already exists\n", "ok")
+            else:
+                self._report("Converting", 0)
+                out_dir = os.path.dirname(job.output)
+                if out_dir:
+                    os.makedirs(out_dir, exist_ok=True)
+                created_output = True
+                code = self._chdman([job.cmd, "-i", job.path, "-o", job.output],
+                                    "Converting")
+                if code != 0:
+                    status, note = "failed", f"chdman exited with code {code}"
+                    self.log.emit(f"Failed: chdman exited with code {code}\n", "error")
+
+            if status == "done" and self.verify:
+                self._report("Verifying", 0)
+                self.log.emit("\nVerifying CHD…\n", "header")
+                code = self._chdman(["verify", "-i", job.output], "Verifying")
+                if code == 0:
+                    self.log.emit("Verified: CHD data matches its SHA-1\n", "ok")
+                else:
+                    status, note = "failed", "Verification failed. The CHD may be corrupt."
+                    self.log.emit(f"Verification failed (exit {code}). "
+                                  "The CHD may be corrupt.\n", "error")
+            if status == "done":
+                self.log.emit("Done\n", "ok")
+        except core.Cancelled:
+            status = "cancelled"
+            self.log.emit("Stopped\n", "error")
+        except FileNotFoundError:
+            status, note = "failed", "chdman isn't installed"
+            self.log.emit("chdman isn't installed. Choose Help ▸ Check Requirements "
+                          "to install it.\n", "error")
+        except OSError as e:
+            status, note = "failed", str(e)
+            self.log.emit(f"Error: {e}\n", "error")
+        finally:
+            self._proc = None
+            # Don't leave a half-written .chd behind after Stop.
+            if status == "cancelled" and created_output and os.path.exists(job.output):
+                try:
+                    os.remove(job.output)
+                except OSError:
+                    pass
+            self.finished.emit(job, status, note)
+
+    def _chdman(self, args, phase):
+        """Run chdman, logging its output and reporting its progress.
+        Returns the exit code."""
+        chdman = core.find_chdman()
+        if chdman is None:
+            raise FileNotFoundError("chdman")
+        if self._cancelled():
+            raise core.Cancelled
+        proc = subprocess.Popen([chdman, *args], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self._proc = proc
+        if self._cancelled():
+            proc.terminate()
+        for line in core.iter_output(proc.stdout):
+            progress = core.parse_progress(line)
+            if progress:
+                self._report(phase, progress[1])
+            elif line.strip():
+                self.log.emit(line.rstrip() + "\n", "")
+        code = proc.wait()
+        self._proc = None
+        if self._cancelled():
+            raise core.Cancelled
+        return code
+
+    def _hash_sources(self):
+        """Log size / CRC32 / MD5 / SHA-1 for each source file, for matching
+        against Redump or No-Intro dats. Missing files are reported, not
+        fatal: chdman fails on them with its own error."""
+        self.log.emit("Source checksums\n", "header")
+        files = core.source_files(self.job.path)
+        total = sum(os.path.getsize(f) for f in files if os.path.isfile(f)) or 1
+        done = 0
+
+        def on_bytes(n):
+            nonlocal done
+            done += n
+            self._report("Hashing", min(100.0, done * 100 / total))
+
+        for f in files:
+            self.log.emit(f"{os.path.basename(f)}\n", "")
+            try:
+                h = core.hash_file(f, on_bytes, self._cancelled)
+            except OSError as e:
+                self.log.emit(f"    could not read: {e.strerror}\n", "error")
+                continue
+            self.log.emit(f"    size   {h['size']}\n"
+                          f"    crc32  {h['crc32']}\n"
+                          f"    md5    {h['md5']}\n"
+                          f"    sha1   {h['sha1']}\n", "dim")
+        self.log.emit("\n", "")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  REQUIREMENTS DIALOG
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class RequirementsDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Requirements")
+        self.setModal(True)
+        self.setMinimumWidth(500)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        self._body = QWidget()
+        layout.addWidget(self._body)
+
+        buttons = QDialogButtonBox()
+        self._recheck = buttons.addButton("Check Again", QDialogButtonBox.ResetRole)
+        self._recheck.clicked.connect(self._populate)
+        ok = buttons.addButton(QDialogButtonBox.Ok)
+        ok.clicked.connect(self.accept)
+        ok.setDefault(True)
+        layout.addWidget(buttons)
+        self._populate()
+
+    def _populate(self):
+        results = core.check_requirements()
+        all_ok = all(ok for _, ok, _ in results)
+
+        old = self._body
+        self._body = QWidget()
+        self.layout().replaceWidget(old, self._body)
+        old.deleteLater()
+
+        outer = QHBoxLayout(self._body)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(16)
+        icon = QLabel()
+        icon.setPixmap(QApplication.windowIcon().pixmap(64, 64))
+        icon.setAlignment(Qt.AlignTop)
+        outer.addWidget(icon)
+
+        col = QVBoxLayout()
+        col.setSpacing(10)
+        outer.addLayout(col, 1)
+
+        title = QLabel("CHDMAN is ready to go." if all_ok
+                       else "CHDMAN needs chdman to convert disc images.")
+        f = title.font()
+        f.setWeight(QFont.Bold)
+        f.setPointSizeF(f.pointSizeF() + 1)
+        title.setFont(f)
+        title.setWordWrap(True)
+        col.addWidget(title)
+
+        form = QFormLayout()
+        form.setHorizontalSpacing(10)
+        form.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
+        for name, ok, detail in results:
+            row = QHBoxLayout()
+            badge = QLabel()
+            badge.setPixmap(status_icon("done" if ok else "failed").pixmap(16, 16))
+            row.addWidget(badge)
+            text = QLabel(detail)
+            text.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            row.addWidget(text, 1)
+            form.addRow(f"{name}:", row)
+        col.addLayout(form)
+
+        if not all_ok:
+            command, note = core.install_instructions()
+            if note:
+                lbl = QLabel(note)
+                lbl.setWordWrap(True)
+                col.addWidget(lbl)
+            if command:
+                if not note:
+                    col.addWidget(QLabel("Install it by running this in a terminal:"))
+                row = QHBoxLayout()
+                field = QLineEdit(command)
+                field.setReadOnly(True)
+                field.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+                field.setCursorPosition(0)
+                row.addWidget(field, 1)
+                copy = QPushButton("Copy")
+                copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(command))
+                row.addWidget(copy)
+                if IS_MAC:
+                    term = QPushButton("Open in Terminal")
+                    term.clicked.connect(lambda: self._open_terminal(command))
+                    row.addWidget(term)
+                col.addLayout(row)
+                hint = QLabel("Then click Check Again.")
+                hint.setStyleSheet("color: palette(placeholder-text);")
+                col.addWidget(hint)
+        self.adjustSize()
+
+    @staticmethod
+    def _open_terminal(command):
+        escaped = command.replace("\\", "\\\\").replace('"', '\\"')
+        script = (f'tell application "Terminal"\n activate\n'
+                  f' do script "{escaped}"\nend tell')
+        subprocess.Popen(["osascript", "-e", script])
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  MAIN WINDOW
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("CHDMAN")
+        self.settings = core.load_settings()
+        self.model = JobModel(self)
+        self.model.disc_mode = self.settings.get("disc_mode", "auto")
+        if self.model.disc_mode not in core.DISC_MODES:
+            self.model.disc_mode = "auto"
+        self.out_folder = self.settings.get("output_folder", "")
+        self.use_out_folder = bool(self.settings.get("use_output_folder")) and bool(self.out_folder)
+        self.worker = None
+        self._stopping = False
+        self._shut_down = False
+
+        self._build_actions()
+        self._build_menus()
+        self._build_toolbar()
+        self._build_central()
+        self._build_statusbar()
+        self._restore_layout()
+        self._update_state()
+
+        self.setAcceptDrops(True)
+        QTimer.singleShot(250, self._startup_check)
+
+    # ── Actions ───────────────────────────────────────────────────────────────
+    def _action(self, text, slot, shortcut=None, icon=None, tip=None, checkable=False):
+        a = QAction(text, self)
+        if icon is not None and not icon.isNull():
+            a.setIcon(icon)
+        if shortcut is not None:
+            if isinstance(shortcut, list):
+                a.setShortcuts(shortcut)
+            else:
+                a.setShortcut(shortcut)
+        if tip:
+            a.setToolTip(tip)
+            a.setStatusTip(tip)
+        a.setCheckable(checkable)
+        # Checkable actions follow toggled, so setChecked() and accessibility
+        # presses (which don't emit triggered) also take effect.
+        (a.toggled if checkable else a.triggered).connect(slot)
+        return a
+
+    def _build_actions(self):
+        self.act_add = self._action(
+            "Add Files…", self._add_files, QKeySequence.Open,
+            themed_icon("plus", "list-add"), "Add .cue or .iso files to the queue")
+        self.act_add_folder = self._action(
+            "Add Folder…", self._add_folder, QKeySequence("Ctrl+Shift+O"),
+            themed_icon("folder.badge.plus", "folder-new", "folder"),
+            "Add every .cue and .iso file in a folder")
+        self.act_remove = self._action(
+            "Remove", self._remove_selected,
+            [QKeySequence(Qt.Key_Backspace), QKeySequence(QKeySequence.Delete)],
+            themed_icon("minus", "list-remove"), "Remove the selected files from the queue")
+        self.act_clear = self._action(
+            "Clear Finished", self._clear_finished, QKeySequence("Ctrl+Shift+K"),
+            themed_icon("checkmark.circle", "edit-clear-all", "edit-clear"),
+            "Remove converted and failed files from the queue")
+        self.act_retry = self._action(
+            "Retry Failed", self._retry_failed, None, None,
+            "Put failed files back in the queue")
+        self.act_convert = self._action(
+            "Convert", self._start, QKeySequence("Ctrl+R"),
+            themed_icon("play.fill", "media-playback-start"), "Convert all waiting files")
+        self.act_stop = self._action(
+            "Stop", self._stop, QKeySequence("Ctrl+."),
+            themed_icon("stop.fill", "media-playback-stop", "process-stop"),
+            "Stop after cancelling the current file")
+        self.act_log = self._action(
+            "Show Log", self._toggle_log, QKeySequence("Ctrl+L"),
+            themed_icon("text.alignleft", "utilities-terminal", "text-x-generic"),
+            "Show or hide chdman's output", checkable=True)
+        self.act_check = self._action(
+            "Check Requirements…", lambda: RequirementsDialog(self).exec())
+        self.act_about = self._action("About CHDMAN", self._about)
+        self.act_about.setMenuRole(QAction.AboutRole)
+        self.act_quit = self._action("Quit CHDMAN", self.close, QKeySequence.Quit)
+        self.act_quit.setMenuRole(QAction.QuitRole)
+
+    def _build_menus(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&File")
+        m.addActions([self.act_add, self.act_add_folder])
+        m.addSeparator()
+        m.addAction(self.act_quit)
+
+        m = mb.addMenu("&Edit")
+        m.addActions([self.act_remove, self.act_clear, self.act_retry])
+        m.addSeparator()
+        select_all = self._action("Select All", lambda: self.table.selectAll(),
+                                  QKeySequence.SelectAll)
+        m.addAction(select_all)
+
+        m = mb.addMenu("&Queue")
+        m.addActions([self.act_convert, self.act_stop])
+
+        m = mb.addMenu("&View")
+        m.addAction(self.act_log)
+
+        m = mb.addMenu("&Help")
+        m.addAction(self.act_check)
+        m.addSeparator()
+        m.addAction(self._action("chdman Documentation",
+                                 lambda: QDesktopServices.openUrl(QUrl(DOCS_URL))))
+        m.addAction(self._action("CHDMAN on GitHub",
+                                 lambda: QDesktopServices.openUrl(QUrl(REPO_URL))))
+        m.addAction(self._action("Report an Issue…",
+                                 lambda: QDesktopServices.openUrl(QUrl(REPO_URL + "/issues/new/choose"))))
+        m.addSeparator()
+        m.addAction(self.act_about)
+
+    def _build_toolbar(self):
+        tb = QToolBar("Toolbar", self)
+        tb.setObjectName("main-toolbar")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setContextMenuPolicy(Qt.PreventContextMenu)
+        tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        tb.setIconSize(QSize(18, 18) if IS_MAC else QSize(22, 22))
+        tb.addActions([self.act_add, self.act_add_folder, self.act_remove, self.act_clear])
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        tb.addAction(self.act_log)
+        tb.addSeparator()
+        # One toolbar button that reads Convert while idle and Stop while running.
+        self.act_run = self._action("Convert", self._run_clicked)
+        tb.addAction(self.act_run)
+        self.addToolBar(tb)
+        self.setUnifiedTitleAndToolBarOnMac(True)
+
+    def _build_central(self):
+        self.table = QueueView()
+        self.table.setModel(self.model)
+        self.table.setup_columns()
+        self.table.files_dropped.connect(self.add_paths)
+        self.table.customContextMenuRequested.connect(self._context_menu)
+        self.table.doubleClicked.connect(self._open_job)
+        self.table.selectionModel().selectionChanged.connect(lambda *_: self._update_state())
+        self.model.rowsInserted.connect(lambda *_: self._update_state())
+        self.model.rowsRemoved.connect(lambda *_: self._update_state())
+
+        # Options
+        options = QWidget()
+        form = QFormLayout(options)
+        form.setContentsMargins(16, 12, 16, 12)
+        form.setFieldGrowthPolicy(QFormLayout.FieldsStayAtSizeHint)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        form.setVerticalSpacing(8)
+
+        self.out_combo = QComboBox()
+        self.out_combo.setMinimumWidth(260)
+        self.out_combo.activated.connect(self._output_chosen)
+        self._fill_output_combo()
+        form.addRow("Save to:", self.out_combo)
+
+        mode_row = QHBoxLayout()
+        self.mode_combo = QComboBox()
+        for mode, label in (("auto", "Automatic"), ("cd", "CD"), ("dvd", "DVD")):
+            self.mode_combo.addItem(label, mode)
+        self.mode_combo.setCurrentIndex(core.DISC_MODES.index(self.model.disc_mode))
+        self.mode_combo.currentIndexChanged.connect(self._mode_changed)
+        mode_row.addWidget(self.mode_combo)
+        self.mode_hint = QLabel()
+        self.mode_hint.setStyleSheet("color: palette(placeholder-text);")
+        mode_row.addWidget(self.mode_hint)
+        mode_row.addStretch(1)
+        form.addRow("Disc type:", mode_row)
+
+        self.hash_check = QCheckBox("Log source checksums (CRC32, MD5, SHA-1)")
+        self.hash_check.setToolTip("Hash every source file before converting, for "
+                                   "matching against Redump or No-Intro dats")
+        self.hash_check.setChecked(bool(self.settings.get("hash_source")))
+        self.verify_check = QCheckBox("Verify each CHD after converting")
+        self.verify_check.setToolTip("Run chdman verify on every finished .chd and "
+                                     "mark it failed if the data doesn't check out")
+        self.verify_check.setChecked(bool(self.settings.get("verify_chd")))
+        checks = QVBoxLayout()
+        checks.setSpacing(4)
+        checks.addWidget(self.hash_check)
+        checks.addWidget(self.verify_check)
+        form.addRow("Options:", checks)
+        self._mode_changed()
+
+        top = QWidget()
+        top_layout = QVBoxLayout(top)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.setSpacing(0)
+        top_layout.addWidget(self.table, 1)
+        top_layout.addWidget(options)
+
+        # Log
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setUndoRedoEnabled(False)
+        self.log.setMaximumBlockCount(20000)
+        font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        font.setPointSizeF(max(10.0, font.pointSizeF() - 1))
+        self.log.setFont(font)
+        self.log.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.log.setPlaceholderText("chdman's output appears here.")
+        self.log.document().setDocumentMargin(8)
+
+        self.splitter = QSplitter(Qt.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(top)
+        self.splitter.addWidget(self.log)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.setCentralWidget(self.splitter)
+
+    def _build_statusbar(self):
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        self.summary = QLabel()
+        self.summary.setContentsMargins(8, 0, 0, 0)
+        sb.addWidget(self.summary, 1)
+        self.overall = QProgressBar()
+        self.overall.setRange(0, 1000)
+        self.overall.setTextVisible(False)
+        self.overall.setFixedWidth(180)
+        self.overall.setMaximumHeight(14)
+        holder = QWidget()
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 10, 0)
+        hl.addWidget(self.overall)
+        sb.addPermanentWidget(holder)
+        self.overall.hide()
+
+    def _restore_layout(self):
+        geometry = self.settings.get("geometry")
+        if geometry:
+            self.restoreGeometry(QByteArray.fromHex(geometry.encode()))
+        else:
+            self.resize(900, 600)
+        sizes = self.settings.get("splitter")
+        show_log = bool(self.settings.get("show_log", False))
+        self.log.setVisible(show_log)
+        self.act_log.setChecked(show_log)
+        if isinstance(sizes, list) and len(sizes) == 2:
+            self.splitter.setSizes(sizes)
+        else:
+            self.splitter.setSizes([420, 180])
+
+    def _save_settings(self):
+        s = self.settings
+        for old in ("skip_preflight", "music"):  # 2.x settings that no longer apply
+            s.pop(old, None)
+        s["geometry"] = bytes(self.saveGeometry().toHex()).decode()
+        sizes = self.splitter.sizes()
+        if self.act_log.isChecked() and len(sizes) == 2 and sizes[1] > 60:
+            s["splitter"] = sizes
+        s["show_log"] = self.act_log.isChecked()
+        s["disc_mode"] = self.model.disc_mode
+        s["hash_source"] = self.hash_check.isChecked()
+        s["verify_chd"] = self.verify_check.isChecked()
+        s["output_folder"] = self.out_folder
+        s["use_output_folder"] = self.use_out_folder
+        core.save_settings(s)
+
+    # ── Output folder ─────────────────────────────────────────────────────────
+    def _fill_output_combo(self):
+        c = self.out_combo
+        c.blockSignals(True)
+        c.clear()
+        provider = QFileIconProvider()
+        c.addItem(provider.icon(QFileIconProvider.Folder), "Same Folder as Source", "same")
+        if self.out_folder:
+            c.addItem(provider.icon(QFileInfo(self.out_folder)),
+                      os.path.basename(self.out_folder.rstrip(os.sep)) or self.out_folder,
+                      "folder")
+            c.setItemData(1, self.out_folder, Qt.ToolTipRole)
+        c.insertSeparator(c.count())
+        c.addItem("Choose Folder…", "choose")
+        c.setCurrentIndex(1 if self.use_out_folder and self.out_folder else 0)
+        c.setToolTip(self.out_folder if self.use_out_folder else
+                     "Each .chd is saved next to its .cue or .iso")
+        c.blockSignals(False)
+
+    def _output_chosen(self, index):
+        choice = self.out_combo.itemData(index)
+        if choice == "choose":
+            folder = QFileDialog.getExistingDirectory(
+                self, "Choose Output Folder", self.out_folder or os.path.expanduser("~"))
+            if folder:
+                self.out_folder = folder
+                self.use_out_folder = True
+        else:
+            self.use_out_folder = choice == "folder"
+        self._fill_output_combo()
+
+    # ── Disc mode ─────────────────────────────────────────────────────────────
+    def _mode_changed(self, *_):
+        mode = self.mode_combo.currentData()
+        self.model.disc_mode = mode
+        self.mode_hint.setText({
+            "auto": ".cue as CD, .iso as DVD (PS2, PSP)",
+            "cd":   "Everything as CD (createcd)",
+            "dvd":  ".iso as DVD; .cue is always CD",
+        }[mode])
+        self.model.refresh_all()
+
+    # ── Adding and removing ───────────────────────────────────────────────────
+    def _add_files(self):
+        start = self.settings.get("last_dir") or os.path.expanduser("~")
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Add Disc Images", start,
+            "Disc images (*.cue *.iso *.CUE *.ISO);;All files (*)")
+        if paths:
+            self.settings["last_dir"] = os.path.dirname(paths[0])
+            self.add_paths(paths)
+
+    def _add_folder(self):
+        start = self.settings.get("last_dir") or os.path.expanduser("~")
+        folder = QFileDialog.getExistingDirectory(self, "Add Folder", start)
+        if folder:
+            self.settings["last_dir"] = folder
+            self.add_paths([folder])
+
+    def add_paths(self, paths):
+        images = core.collect_disc_images(paths)
+        new = self.model.add(images)
+        if self.worker is not None:
+            for job in new:
+                job.in_run = True
+        if paths and not images:
+            self.statusBar().showMessage("No .cue or .iso files found.", 4000)
+        self._update_state()
+
+    def _selected_jobs(self):
+        rows = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        return [self.model.jobs[r] for r in rows]
+
+    def _remove_selected(self):
+        self.model.remove(self._selected_jobs())
+
+    def _clear_finished(self):
+        self.model.remove([j for j in self.model.jobs if j.status in ("done", "failed")])
+
+    def _retry_failed(self, jobs=None):
+        for job in jobs or [j for j in self.model.jobs if j.status == "failed"]:
+            if job.status == "failed":
+                self._reset(job)
+                if self.worker is not None:
+                    job.in_run = True
+        self._update_state()
+
+    def _reset(self, job):
+        job.status, job.phase, job.percent, job.fraction = "pending", "", 0.0, 0.0
+        job.cmd, job.note = "", ""
+        self.model.job_changed(job)
+
+    def _context_menu(self, pos):
+        index = self.table.indexAt(pos)
+        if not index.isValid():
+            return
+        if not self.table.selectionModel().isRowSelected(index.row()):
+            self.table.selectRow(index.row())
+        jobs = self._selected_jobs()
+        job = self.model.jobs[index.row()]
+        menu = QMenu(self)
+        menu.addAction(f"Show in {FILE_MANAGER}", lambda: reveal_in_file_manager(job.path))
+        if job.status == "done" and os.path.exists(job.output):
+            menu.addAction(f"Show CHD in {FILE_MANAGER}",
+                           lambda: reveal_in_file_manager(job.output))
+        failed = [j for j in jobs if j.status == "failed"]
+        if failed:
+            menu.addAction("Retry", lambda: self._retry_failed(failed))
+        menu.addSeparator()
+        remove = menu.addAction("Remove from Queue", self._remove_selected)
+        remove.setEnabled(any(j.status != "active" for j in jobs))
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _open_job(self, index):
+        job = self.model.jobs[index.row()]
+        target = job.output if job.status == "done" and os.path.exists(job.output) else job.path
+        reveal_in_file_manager(target)
+
+    # ── Window-wide drop (the toolbar and options accept drops too) ───────────
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            e.acceptProposedAction()
+            self.add_paths(paths)
+
+    # ── Converting ────────────────────────────────────────────────────────────
+    def _start(self):
+        if self.worker is not None or not self.model.count("pending"):
+            return
+        if core.find_chdman() is None:
+            RequirementsDialog(self).exec()
+            if core.find_chdman() is None:
+                return
+        for job in self.model.jobs:
+            job.in_run = job.status == "pending"
+        self._stopping = False
+        self.log.clear()
+        self.overall.setValue(0)
+        self.overall.show()
+        self._next()
+
+    def _run_clicked(self):
+        self._stop() if self.worker is not None else self._start()
+
+    def _stop(self):
+        if self.worker is not None:
+            self._stopping = True
+            self.act_stop.setEnabled(False)
+            self.worker.cancel()
+
+    def _next(self):
+        job = next((j for j in self.model.jobs
+                    if j.status == "pending" and j.in_run), None)
+        if job is None or self._stopping:
+            self._finish()
+            return
+        job.status = "active"
+        job.cmd = core.resolve_command(job.path, self.model.disc_mode)
+        job.output = core.output_path(
+            job.path, self.out_folder if self.use_out_folder else None)
+        job.phase, job.percent, job.fraction, job.note = "", 0.0, 0.0, ""
+        self.model.job_changed(job)
+
+        if not self.log.document().isEmpty():
+            self._log("\n")
+        self._log(f"{os.path.basename(job.path)}\n", "title")
+        self._log(f"  in   {job.path}\n  out  {job.output}\n  cmd  chdman {job.cmd}\n\n", "dim")
+
+        self.worker = Worker(job, self.hash_check.isChecked(), self.verify_check.isChecked())
+        self.worker.log.connect(self._log)
+        self.worker.progress.connect(self._job_progress)
+        self.worker.finished.connect(self._job_finished)
+        self._update_state()
+        self.worker.start()
+
+    def _job_progress(self, job):
+        self.model.job_changed(job)
+        self._update_overall()
+
+    def _job_finished(self, job, status, note):
+        self.worker = None
+        if status == "cancelled":
+            self._reset(job)   # back in the queue, ready for next time
+        else:
+            job.status, job.note = status, note
+            job.phase, job.percent, job.fraction = "", 100.0, 1.0
+            self.model.job_changed(job)
+        if status == "failed":
+            self.act_log.setChecked(True)   # shows the log
+        self._update_overall()
+        self._next()
+
+    def _finish(self):
+        ran = [j for j in self.model.jobs if j.in_run]
+        done = sum(1 for j in ran if j.status == "done")
+        failed = sum(1 for j in ran if j.status == "failed")
+        for job in self.model.jobs:
+            job.in_run = False
+        self.overall.hide()
+        stopped = self._stopping
+        self._stopping = False
+        self._update_state()
+
+        if stopped:
+            msg = f"Stopped. {done} converted." if done else "Stopped."
+        elif failed:
+            msg = f"{done} converted, {failed} failed."
+        else:
+            msg = f"Converted {done} file{'s' if done != 1 else ''}."
+        self.statusBar().showMessage(msg, 10000)
+        if not stopped and (done or failed):
+            play_sound(failed == 0)
+            QApplication.alert(self)
+
+    def _update_overall(self):
+        ran = [j for j in self.model.jobs if j.in_run]
+        if not ran:
+            return
+        total = sum(1.0 if j.status in ("done", "failed") else j.fraction for j in ran)
+        self.overall.setValue(int(total / len(ran) * 1000))
+
+    def _log(self, text, kind=""):
+        # Follow new output only if the user hasn't scrolled up to read.
+        bar = self.log.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4
+        cursor = QTextCursor(self.log.document())
+        cursor.movePosition(QTextCursor.End)
+        fmt = QTextCharFormat()
+        if kind in ("title", "header"):
+            fmt.setFontWeight(QFont.Bold)
+        if kind == "error":
+            fmt.setForeground(system_color("red"))
+        elif kind == "ok":
+            fmt.setForeground(system_color("green"))
+        elif kind == "dim":
+            fmt.setForeground(self.palette().color(QPalette.PlaceholderText))
+        cursor.insertText(text, fmt)
+        if at_bottom:
+            bar.setValue(bar.maximum())
+
+    # ── State ─────────────────────────────────────────────────────────────────
+    def _update_state(self):
+        running = self.worker is not None
+        jobs = self.model.jobs
+        pending = self.model.count("pending")
+        done = self.model.count("done")
+        failed = self.model.count("failed")
+        selected = self._selected_jobs()
+
+        self.act_convert.setEnabled(not running and pending > 0)
+        self.act_stop.setEnabled(running and not self._stopping)
+        src = self.act_stop if running else self.act_convert
+        self.act_run.setText(src.text())
+        self.act_run.setIcon(src.icon())
+        self.act_run.setToolTip(src.toolTip())
+        self.act_run.setEnabled(src.isEnabled())
+        self.act_remove.setEnabled(any(j.status != "active" for j in selected))
+        self.act_clear.setEnabled(done + failed > 0)
+        self.act_retry.setEnabled(failed > 0)
+        for w in (self.out_combo, self.mode_combo, self.hash_check, self.verify_check):
+            w.setEnabled(not running)
+
+        if not jobs:
+            text = "No files in the queue"
+        else:
+            parts = [f"{len(jobs)} file{'s' if len(jobs) != 1 else ''}"]
+            if pending:
+                parts.append(f"{pending} waiting")
+            if done:
+                parts.append(f"{done} done")
+            if failed:
+                parts.append(f"{failed} failed")
+            text = " · ".join(parts)
+        self.summary.setText(text)
+        self.table.viewport().update()
+
+    # ── View ──────────────────────────────────────────────────────────────────
+    def _toggle_log(self, on):
+        if not on and self.log.isVisible():
+            self.settings["splitter"] = self.splitter.sizes()
+        self.log.setVisible(on)
+        if on:
+            sizes = self.settings.get("splitter")
+            if not (isinstance(sizes, list) and len(sizes) == 2 and sizes[1] > 60):
+                total = max(self.splitter.height(), 400)
+                sizes = [total - 200, 200]
+            self.splitter.setSizes(sizes)
+
+    def _about(self):
+        QMessageBox.about(
+            self, "About CHDMAN",
+            f"<h3>CHDMAN {VERSION}</h3>"
+            "<p>Batch converts .cue and .iso disc images to .chd with "
+            f"<a href='{DOCS_URL}'>chdman</a> from MAME.</p>"
+            f"<p><a href='{REPO_URL}'>{REPO_URL.removeprefix('https://')}</a></p>")
+
+    def _startup_check(self):
+        if core.find_chdman() is None:
+            RequirementsDialog(self).exec()
+
+    def changeEvent(self, e):
+        if e.type() in (QEvent.PaletteChange, QEvent.ApplicationPaletteChange,
+                        QEvent.ThemeChange):
+            self.model.refresh_style()
+        super().changeEvent(e)
+
+    def closeEvent(self, e):
+        if self.worker is not None:
+            answer = QMessageBox.question(
+                self, "Stop converting?",
+                "A conversion is in progress. If you quit now, the file being "
+                "converted is discarded.",
+                QMessageBox.Cancel | QMessageBox.Discard, QMessageBox.Cancel)
+            if answer != QMessageBox.Discard:
+                e.ignore()
+                return
+        self.shutdown()
+        e.accept()
+
+    def shutdown(self):
+        """Stop any conversion and save settings. Safe to call more than
+        once."""
+        if self._shut_down:
+            return
+        self._shut_down = True
+        if self.worker is not None:
+            self._stopping = True
+            worker, self.worker = self.worker, None
+            for sig in (worker.log, worker.progress, worker.finished):
+                sig.disconnect()
+            worker.cancel()
+            worker.wait(5)   # lets it delete the half-written .chd
+        self._save_settings()
+
+
+class App(QApplication):
+    """Queues files opened from Finder or the Dock (\"Open With\", or a drop
+    on the app icon) once the window exists."""
+    def __init__(self, argv):
+        super().__init__(argv)
+        self.window = None
+        self._early = []
+
+    def event(self, e):
+        if e.type() == QEvent.FileOpen and e.file():
+            if self.window is not None:
+                self.window.add_paths([e.file()])
+            else:
+                self._early.append(e.file())
+            return True
+        return super().event(e)
+
+    def set_window(self, window):
+        self.window = window
+        if self._early:
+            window.add_paths(self._early)
+            self._early = []
+
+
+def main():
+    QApplication.setApplicationName("CHDMAN")
+    QApplication.setApplicationDisplayName("CHDMAN")
+    QApplication.setApplicationVersion(VERSION)
+    QApplication.setOrganizationName("CHDMAN")
+    QGuiApplication.setDesktopFileName(APP_ID)
+    app = App(sys.argv)
+    app.setWindowIcon(QIcon(core.resource_path(os.path.join("assets", "icon.png"))))
+    window = MainWindow()
+    # Quitting from the Dock or at logout may skip the window's close event.
+    app.aboutToQuit.connect(window.shutdown)
+    window.show()
+    app.set_window(window)
+    # Files given on the command line (and by Linux's "Open With", via %F)
+    paths = [a for a in sys.argv[1:] if os.path.exists(a)]
+    if paths:
+        window.add_paths([os.path.abspath(p) for p in paths])
+    return app.exec()
 
 
 if __name__ == "__main__":
-    app = App()
-    app.mainloop()
+    sys.exit(main())

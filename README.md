@@ -1,22 +1,20 @@
 # CHDMAN — Batch Disc Image Converter
 
-A retro PS1-themed macOS app for batch converting `.cue` and `.iso` disc images to `.chd` format using [chdman](https://docs.mamedev.org/tools/chdman.html).
+A desktop app for macOS and Linux that batch converts `.cue` and `.iso` disc images to `.chd` with [chdman](https://docs.mamedev.org/tools/chdman.html).
 
-![CHDMAN Banner](Picture.jpg)
+![CHDMAN converting a queue of disc images](assets/screenshot.png)
 
----
-
-## Preview
-
-![CHDMAN Demo](ScreenRecording2026-06-01at16.06.44-ezgif.com-speed.gif)
+It's built with Qt, so it uses native controls on macOS (with Dark Mode) and the look of your desktop on Linux (GNOME, KDE and others).
 
 ---
 
 ## Download
 
+### macOS
+
 👉 **[Download latest release (DMG)](https://github.com/omarhoblos/CHDMAN-Mac/releases/latest)**
 
-Open the `.dmg` and drag **CHDMAN.app** into your Applications folder. No Python install needed — Python, Tk, Pillow and drag & drop support are bundled inside the app. Requires an Apple silicon Mac on macOS 14 Sonoma or later.
+Open the `.dmg` and drag **CHDMAN.app** into your Applications folder. Python and Qt are bundled inside the app. Requires an Apple silicon Mac on macOS 14 Sonoma or later.
 
 You still need **chdman** itself, which comes from Homebrew: `brew install mame`.
 
@@ -25,25 +23,44 @@ You still need **chdman** itself, which comes from Homebrew: `brew install mame`
 xattr -dr com.apple.quarantine /Applications/CHDMAN.app
 ```
 
-The app includes a pre-flight check on startup that will guide you if `chdman` is missing. Once everything passes, you can tick **Don't show again when all checks pass** to skip it on future launches. It still reappears on its own if a requirement goes missing, and you can run it any time from **CHDMAN → Run Pre-flight Check…** in the menu bar.
+### Linux (Ubuntu, Fedora, Arch)
+
+Install chdman from your distribution, which packages it as `mame-tools`:
+
+| Distribution | Command |
+|---|---|
+| Ubuntu / Debian (and Mint, Pop!_OS…) | `sudo apt install mame-tools` |
+| Fedora | `sudo dnf install mame-tools` |
+| Arch (and Manjaro, EndeavourOS…) | `sudo pacman -S mame-tools` |
+
+Then either install a Linux build of CHDMAN (`CHDMAN-<version>-linux-x86_64.tar.gz`, see [Build it yourself](#build-it-yourself)):
+```bash
+tar xzf CHDMAN-3.0-linux-x86_64.tar.gz
+CHDMAN-3.0-linux-x86_64/install.sh
+```
+This installs it for your user only, with no root needed. It adds CHDMAN to your applications menu and puts `chdman-gui` on your PATH. Run `install.sh --uninstall` to remove it. Or [run it from source](#run-from-source).
 
 ---
+
+## Using it
+
+1. Drag `.cue` / `.iso` files or whole folders onto the window, or click **Add Files** / **Add Folder**. Folders are searched for disc images.
+2. Pick where to save: next to each source file, or a folder of your choice.
+3. Click **Convert**. Each file shows its progress, and **Stop** cancels the current file without leaving a half-written `.chd` behind.
+
+If chdman isn't installed, CHDMAN tells you on launch and shows the install command for your system. You can rerun the check any time from **Help → Check Requirements…**.
 
 ## Features
 
-- Batch queue — add multiple files at once
-- Drag & drop support for `.cue` and `.iso` files
-- PS1-style UI with custom gradient widgets and glow effects
-- Crash Bandicoot theme music with mute toggle
-- Pre-flight system check (Homebrew + chdman) on startup, with an option to skip it once all checks pass (saved in `~/Library/Application Support/CHDMAN/settings.json`); rerun it from **CHDMAN → Run Pre-flight Check…**
-- One-click install shortcut if chdman is missing
-- Console output log for each conversion
-- Saves `.chd` next to the source file, or to a custom output folder
-- **Disc mode** toggle — `AUTO`, `CD` (`chdman createcd`) or `DVD` (`chdman createdvd`); each queued file shows which one it will use
-- **Hash source** — logs size, CRC32, MD5 and SHA-1 of every source file (each track `.bin` plus the `.cue`, or the `.iso`) for matching against Redump / No-Intro dats
-- **Verify CHD** — runs `chdman verify` on each finished `.chd` and marks the job failed if the data doesn't check out
-
----
+- Batch queue with per-file and overall progress
+- Drag & drop of files and folders (also onto the Dock icon on macOS, or **Open With** on Linux)
+- Save each `.chd` next to its source, or to an output folder
+- **Disc type**: `Automatic`, `CD` (`chdman createcd`) or `DVD` (`chdman createdvd`); the queue shows which one each file will use
+- **Log source checksums**: logs size, CRC32, MD5 and SHA-1 of every source file (each track `.bin` plus the `.cue`, or the `.iso`) for matching against Redump / No-Intro dats
+- **Verify each CHD**: runs `chdman verify` on each finished `.chd` and marks the file failed if the data doesn't check out
+- Log panel with chdman's full output (**View → Show Log**). It opens on its own when a file fails.
+- Right-click a file to show it or its `.chd` in Finder / your file manager, or to retry a failed file
+- Remembers your options and window layout between launches
 
 ## Supported formats
 
@@ -52,52 +69,60 @@ The app includes a pre-flight check on startup that will guide you if `chdman` i
 | `.cue` | CUE sheet + associated audio/data tracks |
 | `.iso` | Standard ISO disc image |
 
-**Disc mode:** `AUTO` converts `.cue` files with `createcd` and `.iso` files with `createdvd` (right for PS2, PSP and other DVD-based dumps). Use `CD` to force `createcd` for CD-based ISOs. `createdvd` can only read raw ISO data, so `.cue` files always use `createcd`.
+**Disc type:** `Automatic` converts `.cue` files with `createcd` and `.iso` files with `createdvd` (right for PS2, PSP and other DVD-based dumps). Use `CD` to force `createcd` for CD-based ISOs. `createdvd` can only read raw ISO data, so `.cue` files always use `createcd`.
 
-Output is always `.chd` (Compressed Hunks of Data) — a lossless compressed format commonly used in emulators like RetroArch and MAME.
+Output is always `.chd` (Compressed Hunks of Data), a lossless compressed format used by emulators like RetroArch and MAME.
 
 ---
 
-## Build it yourself
+## Run from source
 
-If you prefer to run from source:
+Needs Python 3.10 or later and chdman (see above).
 
-**Requirements:**
-- macOS
-- Python 3.13 — [python.org](https://www.python.org/downloads/)
-- Homebrew — [brew.sh](https://brew.sh)
-- chdman: `brew install mame`
-- Python packages (only for Options B and C): `pip3 install pillow tkinterdnd2`
-
-**Option A — Build the standalone .app and DMG**
 ```bash
 git clone https://github.com/omarhoblos/CHDMAN-Mac.git
 cd CHDMAN-Mac
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python chdman_tool.py
+```
+
+On macOS you can then double-click `chdman_tool.command` in Finder instead.
+
+On Linux under X11, Qt also needs the `xcb-cursor` library: `sudo apt install libxcb-cursor0` (Ubuntu), `sudo dnf install xcb-util-cursor` (Fedora) or `sudo pacman -S xcb-util-cursor` (Arch). Wayland sessions don't need it.
+
+## Build it yourself
+
+**macOS: app and DMG**
+```bash
 bash build_app.sh
 ```
-This sets up a private build environment in `build/` (PyInstaller plus the pinned packages in `requirements-build.txt`), then generates a self-contained `CHDMAN.app` and `CHDMAN-<version>.dmg` in the folder. Drag the app to `/Applications` to install. Pass `--no-dmg` to skip the DMG. To build with a Python other than python.org's 3.13, set `PYTHON=/path/to/python3`.
+This sets up a private build environment in `build/` (PyInstaller plus the pinned packages in `requirements-build.txt`), then generates a self-contained `CHDMAN.app` and `CHDMAN-<version>.dmg`. Pass `--no-dmg` to skip the DMG. It uses python.org's Python 3.13 by default; set `PYTHON=/path/to/python3` to use another.
 
-**Option B — Run directly from Terminal**
+**Linux: installable tarball**
 ```bash
-python3 chdman_tool.py
+sh build_linux.sh
 ```
-
-**Option C — Double-click launcher**
-Double-click `chdman_tool.command` in Finder.
+This builds `CHDMAN-<version>-linux-<arch>.tar.gz`, containing the app, a menu entry, icons and `install.sh`. The build only runs on distributions whose glibc is at least as new as the build machine's, so build on the oldest one you want to support. Ubuntu 22.04 covers current Ubuntu, Fedora and Arch. On Debian/Ubuntu you may need `sudo apt install python3-venv` first.
 
 ---
 
 ## Project structure
 
 ```
-CHDMAN/
-├── chdman_tool.py           # Main application source
-├── build_app.sh             # Builds the standalone .app and DMG
-├── CHDMAN.spec              # PyInstaller spec used by build_app.sh
+CHDMAN-Mac/
+├── chdman_tool.py           # The app's window and UI (Qt / PySide6)
+├── chdman_core.py           # chdman, checksum, settings and platform logic (no UI)
+├── tests/                   # Unit tests for chdman_core
+├── assets/                  # App icon and README screenshot
+├── tools/make_icon.py       # Draws assets/icon.png
+├── build_app.sh             # Builds the macOS .app and DMG
+├── build_linux.sh           # Builds the Linux tarball
+├── packaging/linux/         # Linux menu entry and installer
+├── CHDMAN.spec              # PyInstaller spec used by both build scripts
+├── requirements.txt         # What's needed to run from source
 ├── requirements-build.txt   # Pinned build dependencies
-├── chdman_tool.command      # Double-click Terminal launcher
-├── Picture.jpg              # Banner image used in the UI
-└── Crash Bandicoot ....mp3  # Background music
+└── chdman_tool.command      # Double-click launcher for macOS
 ```
 
 ---
