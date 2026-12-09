@@ -104,6 +104,44 @@ class FilesTest(unittest.TestCase):
             core.hash_file(path, cancelled=lambda: True)
 
 
+class PlaylistTest(unittest.TestCase):
+    def test_disc_info(self):
+        self.assertEqual(core.disc_info("/x/Game (USA) (Disc 2).cue"), ("Game (USA)", 2))
+        self.assertEqual(core.disc_info("/x/Game (Europe) (Disc 1) (Rev 1).chd"),
+                         ("Game (Europe) (Rev 1)", 1))
+        self.assertEqual(core.disc_info("Game [CD3].iso"), ("Game", 3))
+        self.assertEqual(core.disc_info("Game (disk 1 of 3).cue"), ("Game", 1))
+        self.assertIsNone(core.disc_info("/x/Game (USA).cue"))
+        self.assertIsNone(core.disc_info("/x/Discworld (USA).cue"))
+        self.assertIsNone(core.disc_info("/x/(Disc 1).cue"))
+
+    def test_groups_in_disc_order(self):
+        groups = core.m3u_groups([
+            "/out/Game (USA) (Disc 2).chd",
+            "/out/Game (USA) (Disc 10).chd",
+            "/out/Game (USA) (Disc 1).chd",
+            "/out/Single (USA).chd",
+        ])
+        self.assertEqual(groups, {"/out/Game (USA).m3u": [
+            "/out/Game (USA) (Disc 1).chd",
+            "/out/Game (USA) (Disc 2).chd",
+            "/out/Game (USA) (Disc 10).chd",
+        ]})
+
+    def test_needs_two_discs_in_one_folder(self):
+        self.assertEqual(core.m3u_groups(["/out/Game (Disc 1).chd"]), {})
+        self.assertEqual(core.m3u_groups(["/a/Game (Disc 1).chd", "/b/Game (Disc 2).chd"]), {})
+
+    def test_regions_stay_separate(self):
+        groups = core.m3u_groups(["/o/G (USA) (Disc 1).chd", "/o/G (USA) (Disc 2).chd",
+                                  "/o/G (Japan) (Disc 1).chd"])
+        self.assertEqual(list(groups), ["/o/G (USA).m3u"])
+
+    def test_text_is_relative(self):
+        self.assertEqual(core.m3u_text(["/o/G (Disc 1).chd", "/o/G (Disc 2).chd"]),
+                         "G (Disc 1).chd\nG (Disc 2).chd\n")
+
+
 class DistroTest(unittest.TestCase):
     def detect(self, text):
         with tempfile.NamedTemporaryFile("w", suffix="os-release", delete=False) as f:

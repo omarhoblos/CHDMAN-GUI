@@ -58,6 +58,7 @@ If chdman isn't installed, CHDMAN tells you on launch and shows the install comm
 - **Disc type**: `Automatic`, `CD` (`chdman createcd`) or `DVD` (`chdman createdvd`); the queue shows which one each file will use
 - **Log source checksums**: logs size, CRC32, MD5 and SHA-1 of every source file (each track `.bin` plus the `.cue`, or the `.iso`) for matching against Redump / No-Intro dats
 - **Verify each CHD**: runs `chdman verify` on each finished `.chd` and marks the file failed if the data doesn't check out
+- **Create .m3u playlists for multi-disc games**: for games named like `Game (USA) (Disc 1)`, `Game (USA) (Disc 2)`, writes `Game (USA).m3u` beside the `.chd` files once every queued disc has converted. Emulators such as RetroArch load the `.m3u` to swap discs. An existing playlist is never overwritten.
 - Log panel with chdman's full output (**View → Show Log**). It opens on its own when a file fails.
 - Right-click a file to show it or its `.chd` in Finder / your file manager, or to retry a failed file
 - Remembers your options and window layout between launches

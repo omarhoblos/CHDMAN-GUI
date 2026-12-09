@@ -893,6 +893,13 @@ class MainWindow(QMainWindow):
         checks.setSpacing(4)
         checks.addWidget(self.hash_check)
         checks.addWidget(self.verify_check)
+        self.m3u_check = QCheckBox("Create .m3u playlists for multi-disc games")
+        self.m3u_check.setToolTip(
+            "For games named like “Game (Disc 1)”, “Game (Disc 2)”, write "
+            "“Game.m3u” beside the .chd files once every disc is converted, "
+            "so emulators such as RetroArch can swap discs")
+        self.m3u_check.setChecked(bool(self.settings.get("make_m3u")))
+        checks.addWidget(self.m3u_check)
         form.addRow("Options:", checks)
         self._mode_changed()
 
@@ -968,6 +975,7 @@ class MainWindow(QMainWindow):
         s["disc_mode"] = self.model.disc_mode
         s["hash_source"] = self.hash_check.isChecked()
         s["verify_chd"] = self.verify_check.isChecked()
+        s["make_m3u"] = self.m3u_check.isChecked()
         s["output_folder"] = self.out_folder
         s["use_output_folder"] = self.use_out_folder
         core.save_settings(s)
@@ -1172,6 +1180,7 @@ class MainWindow(QMainWindow):
         ran = [j for j in self.model.jobs if j.in_run]
         done = sum(1 for j in ran if j.status == "done")
         failed = sum(1 for j in ran if j.status == "failed")
+        playlists = self._write_playlists() if self.m3u_check.isChecked() else 0
         for job in self.model.jobs:
             job.in_run = False
         self.overall.hide()
@@ -1185,10 +1194,53 @@ class MainWindow(QMainWindow):
             msg = f"{done} converted, {failed} failed."
         else:
             msg = f"Converted {done} file{'s' if done != 1 else ''}."
+        if playlists:
+            msg += f" Created {playlists} playlist{'s' if playlists != 1 else ''}."
         self.statusBar().showMessage(msg, 10000)
         if not stopped and (done or failed):
             play_sound(failed == 0)
             QApplication.alert(self)
+
+    def _write_playlists(self):
+        """Write an .m3u for each multi-disc game in this run whose discs
+        are all converted. An existing playlist is never overwritten.
+        Returns how many were written."""
+        folder = self.out_folder if self.use_out_folder else None
+        by_output = {}
+        for job in self.model.jobs:
+            out = job.output if job.status == "done" and job.output else \
+                core.output_path(job.path, folder)
+            by_output[out] = job
+
+        written, header = 0, False
+        for m3u, chds in core.m3u_groups(by_output).items():
+            jobs = [by_output[c] for c in chds]
+            if not any(j.in_run for j in jobs):
+                continue   # nothing about this game changed in this run
+            if not header:
+                self._log("\nPlaylists\n", "header")
+                header = True
+            name = os.path.basename(m3u)
+            if any(j.status != "done" for j in jobs):
+                self._log(f"Skipped {name}: not every disc was converted\n", "dim")
+                continue
+            text = core.m3u_text(chds)
+            try:
+                if os.path.exists(m3u):
+                    with open(m3u, encoding="utf-8", errors="replace") as f:
+                        same = f.read() == text
+                    self._log(f"{name} is already up to date\n" if same else
+                              f"Skipped {name}: a different playlist with that "
+                              "name already exists\n", "dim")
+                    continue
+                with open(m3u, "w", encoding="utf-8") as f:
+                    f.write(text)
+            except OSError as e:
+                self._log(f"Couldn't write {name}: {e.strerror}\n", "error")
+                continue
+            self._log(f"Created {name} ({len(chds)} discs)\n", "ok")
+            written += 1
+        return written
 
     def _update_overall(self):
         ran = [j for j in self.model.jobs if j.in_run]
@@ -1235,7 +1287,8 @@ class MainWindow(QMainWindow):
         self.act_remove.setEnabled(any(j.status != "active" for j in selected))
         self.act_clear.setEnabled(done + failed > 0)
         self.act_retry.setEnabled(failed > 0)
-        for w in (self.out_combo, self.mode_combo, self.hash_check, self.verify_check):
+        for w in (self.out_combo, self.mode_combo, self.hash_check, self.verify_check,
+                  self.m3u_check):
             w.setEnabled(not running)
 
         if not jobs:

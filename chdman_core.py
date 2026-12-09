@@ -173,6 +173,47 @@ def collect_disc_images(paths):
     return found
 
 
+# ── Multi-disc playlists ──────────────────────────────────────────────────────
+# Matches the disc tag in names like "Game (USA) (Disc 2)", "Game [CD1]" or
+# "Game (Disk 1 of 3)" (Redump and No-Intro use "(Disc N)").
+_DISC_RE = re.compile(r"\s*[(\[]\s*(?:disc|disk|cd)\s*(\d+)(?:\s*of\s*\d+)?\s*[)\]]",
+                      re.IGNORECASE)
+
+
+def disc_info(path):
+    """(title, disc number) for a multi-disc image, e.g.
+    "Game (USA) (Disc 2).cue" → ("Game (USA)", 2), or None if the name
+    has no disc tag. The title keeps every other tag, so different
+    regions or revisions stay separate games."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    m = _DISC_RE.search(name)
+    if not m:
+        return None
+    title = " ".join((name[:m.start()] + name[m.end():]).split())
+    return (title, int(m.group(1))) if title else None
+
+
+def m3u_groups(paths):
+    """Group .chd paths into multi-disc games: {m3u path: [.chd paths in
+    disc order]}. Only games with at least two different discs in the
+    same folder get a playlist; the .m3u goes beside the discs."""
+    groups = {}
+    for path in dict.fromkeys(paths):
+        info = disc_info(path)
+        if info:
+            title, number = info
+            key = os.path.join(os.path.dirname(path), title + ".m3u")
+            groups.setdefault(key, []).append((number, os.path.basename(path), path))
+    return {m3u: [p for _, _, p in sorted(discs)]
+            for m3u, discs in groups.items()
+            if len({n for n, _, _ in discs}) >= 2}
+
+
+def m3u_text(chd_paths):
+    """Playlist contents: one disc per line, relative to the playlist."""
+    return "".join(os.path.basename(p) + "\n" for p in chd_paths)
+
+
 # ── Checksums ─────────────────────────────────────────────────────────────────
 HASH_CHUNK = 4 * 1024 * 1024
 _CUE_FILE_RE = re.compile(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))\s+\S+', re.IGNORECASE)

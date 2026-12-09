@@ -52,7 +52,7 @@ Then check by hand the parts of the app your change touches:
 - the app starts, and the window and toolbar look right in light and dark mode
 - with chdman missing, the requirements dialog shows the right install command (and with chdman installed, it doesn't appear on launch)
 - a `.cue` and an `.iso` both convert, in `Automatic`, `CD` and `DVD` mode where it applies
-- **Log source checksums** and **Verify each CHD** still log correctly
+- **Log source checksums** and **Verify each CHD** still log correctly, and **Create .m3u playlists** writes one playlist per multi-disc game
 - dragging files and folders onto the window adds them to the queue
 - **Stop** cancels the current file and leaves no partial `.chd` behind
 - your options are remembered after quitting and reopening
