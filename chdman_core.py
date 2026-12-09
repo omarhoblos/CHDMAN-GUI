@@ -9,7 +9,7 @@ import subprocess
 import sys
 import zlib
 
-VERSION = "3.0"
+VERSION = "3.1"
 
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
