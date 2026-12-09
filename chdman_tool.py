@@ -67,8 +67,14 @@ STATUS_STRIP = {
 }
 
 # ── Music ─────────────────────────────────────────────────────────────────────
-MUSIC_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                          "Crash Bandicoot The Wrath of Cortex Theme.mp3")
+# Bundled files (banner, music) live next to the script when run from source,
+# and in PyInstaller's resource folder (sys._MEIPASS) in the standalone .app.
+RESOURCE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+
+def resource_path(name):
+    return os.path.join(RESOURCE_DIR, name)
+
+MUSIC_PATH = resource_path("Crash Bandicoot The Wrath of Cortex Theme.mp3")
 _music_on = False
 _music_proc = None
 
@@ -745,9 +751,7 @@ class App(BaseClass):
 
         if HAS_PIL:
             try:
-                img_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                        "Picture.jpg")
-                self._banner_pil = Image.open(img_path)
+                self._banner_pil = Image.open(resource_path("Picture.jpg"))
             except Exception:
                 pass
 

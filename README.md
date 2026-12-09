@@ -16,7 +16,14 @@ A retro PS1-themed macOS app for batch converting `.cue` and `.iso` disc images 
 
 👉 **[Download latest release (DMG)](https://github.com/omarhoblos/CHDMAN-Mac/releases/latest)**
 
-Open the `.dmg`, drag **CHDMAN.app** into your Applications folder, and you're done. No Python or Homebrew required — everything is bundled inside the app.
+Open the `.dmg` and drag **CHDMAN.app** into your Applications folder. No Python install needed — Python, Tk, Pillow and drag & drop support are bundled inside the app. Requires an Apple silicon Mac on macOS 14 Sonoma or later.
+
+You still need **chdman** itself, which comes from Homebrew: `brew install mame`.
+
+**First launch:** the app isn't signed with an Apple Developer ID, so macOS blocks it the first time. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Or run this once in Terminal:
+```bash
+xattr -dr com.apple.quarantine /Applications/CHDMAN.app
+```
 
 The app includes a pre-flight check on startup that will guide you if `chdman` is missing. Once everything passes, you can tick **Don't show again when all checks pass** to skip it on future launches. It still reappears on its own if a requirement goes missing, and you can run it any time from **CHDMAN → Run Pre-flight Check…** in the menu bar.
 
@@ -60,15 +67,15 @@ If you prefer to run from source:
 - Python 3.13 — [python.org](https://www.python.org/downloads/)
 - Homebrew — [brew.sh](https://brew.sh)
 - chdman: `brew install mame`
-- Python packages: `pip3 install pillow tkinterdnd2`
+- Python packages (only for Options B and C): `pip3 install pillow tkinterdnd2`
 
-**Option A — Build the .app**
+**Option A — Build the standalone .app and DMG**
 ```bash
 git clone https://github.com/omarhoblos/CHDMAN-Mac.git
 cd CHDMAN-Mac
 bash build_app.sh
 ```
-This generates `CHDMAN.app` in the folder. Drag it to `/Applications` to install.
+This sets up a private build environment in `build/` (PyInstaller plus the pinned packages in `requirements-build.txt`), then generates a self-contained `CHDMAN.app` and `CHDMAN-<version>.dmg` in the folder. Drag the app to `/Applications` to install. Pass `--no-dmg` to skip the DMG. To build with a Python other than python.org's 3.13, set `PYTHON=/path/to/python3`.
 
 **Option B — Run directly from Terminal**
 ```bash
@@ -85,7 +92,9 @@ Double-click `chdman_tool.command` in Finder.
 ```
 CHDMAN/
 ├── chdman_tool.py           # Main application source
-├── build_app.sh             # Script to build the .app bundle
+├── build_app.sh             # Builds the standalone .app and DMG
+├── CHDMAN.spec              # PyInstaller spec used by build_app.sh
+├── requirements-build.txt   # Pinned build dependencies
 ├── chdman_tool.command      # Double-click Terminal launcher
 ├── Picture.jpg              # Banner image used in the UI
 └── Crash Bandicoot ....mp3  # Background music

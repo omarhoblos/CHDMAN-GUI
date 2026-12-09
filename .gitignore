@@ -2,3 +2,6 @@ CHDMAN.app/
 __pycache__/
 *.pyc
 .DS_Store
+build/
+dist/
+*.dmg
