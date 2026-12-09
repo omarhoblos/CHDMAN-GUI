@@ -33,7 +33,7 @@ Install chdman from your distribution, which packages it as `mame-tools`:
 | Fedora | `sudo dnf install mame-tools` |
 | Arch (and Manjaro, EndeavourOS…) | `sudo pacman -S mame-tools` |
 
-Then either install a Linux build of CHDMAN (`CHDMAN-<version>-linux-x86_64.tar.gz`, see [Build it yourself](#build-it-yourself)):
+Then download the Linux build from the [latest release](https://github.com/omarhoblos/CHDMAN-Mac/releases/latest): `CHDMAN-<version>-linux-x86_64.tar.gz` for most PCs, or `-linux-aarch64` for ARM machines. Unpack it and run its installer:
 ```bash
 tar xzf CHDMAN-3.0-linux-x86_64.tar.gz
 CHDMAN-3.0-linux-x86_64/install.sh
@@ -55,10 +55,10 @@ If chdman isn't installed, CHDMAN tells you on launch and shows the install comm
 - Batch queue with per-file and overall progress
 - Drag & drop of files and folders (also onto the Dock icon on macOS, or **Open With** on Linux)
 - Save each `.chd` next to its source, or to an output folder
-- **Disc type**: `Automatic`, `CD` (`chdman createcd`) or `DVD` (`chdman createdvd`); the queue shows which one each file will use
+- **Disc type**: `Automatic`, `CD` (`chdman createcd`) or `DVD` (`chdman createdvd`) as the default, which you can change per disc. Click an `.iso`'s **Type** in the queue, or right-click a selection → **Convert As**, to pick CD or DVD for just those discs.
 - **Log source checksums**: logs size, CRC32, MD5 and SHA-1 of every source file (each track `.bin` plus the `.cue`, or the `.iso`) for matching against Redump / No-Intro dats
 - **Verify each CHD**: runs `chdman verify` on each finished `.chd` and marks the file failed if the data doesn't check out
-- **Create .m3u playlists for multi-disc games**: for games named like `Game (USA) (Disc 1)`, `Game (USA) (Disc 2)`, writes `Game (USA).m3u` beside the `.chd` files once every queued disc has converted. Emulators such as RetroArch load the `.m3u` to swap discs. An existing playlist is never overwritten.
+- **Create .m3u playlists for multi-disc games**: for games named like `Game (USA) (Disc 1)`, `Game (USA) (Disc 2)`, writes `Game (USA).m3u` once every queued disc has converted. Emulators such as RetroArch load the `.m3u` to swap discs. The playlist goes beside the `.chd` files. If each disc is in a folder of its own named after it (`Game (USA) (Disc 1)/…`), it goes in the folder above, with relative paths. An existing playlist is never overwritten.
 - Log panel with chdman's full output (**View → Show Log**). It opens on its own when a file fails.
 - Right-click a file to show it or its `.chd` in Finder / your file manager, or to retry a failed file
 - Remembers your options and window layout between launches
@@ -70,7 +70,7 @@ If chdman isn't installed, CHDMAN tells you on launch and shows the install comm
 | `.cue` | CUE sheet + associated audio/data tracks |
 | `.iso` | Standard ISO disc image |
 
-**Disc type:** `Automatic` converts `.cue` files with `createcd` and `.iso` files with `createdvd` (right for PS2, PSP and other DVD-based dumps). Use `CD` to force `createcd` for CD-based ISOs. `createdvd` can only read raw ISO data, so `.cue` files always use `createcd`.
+**Disc type:** `Automatic` converts `.cue` files with `createcd` and `.iso` files with `createdvd` (right for PS2, PSP and other DVD-based dumps). Use `CD` to force `createcd` for CD-based ISOs. Some emulators only load CHDs made with `createcd`, even for DVD games; for those, set the disc (or the default) to `CD`. `createdvd` can only read raw ISO data, so `.cue` files always use `createcd`.
 
 Output is always `.chd` (Compressed Hunks of Data), a lossless compressed format used by emulators like RetroArch and MAME.
 
@@ -106,6 +106,8 @@ sh build_linux.sh
 ```
 This builds `CHDMAN-<version>-linux-<arch>.tar.gz`, containing the app, a menu entry, icons and `install.sh`. The build only runs on distributions whose glibc is at least as new as the build machine's, so build on the oldest one you want to support. Ubuntu 22.04 covers current Ubuntu, Fedora and Arch. On Debian/Ubuntu you may need `sudo apt install python3-venv` first.
 
+Releases don't need this: the **Linux release** GitHub Actions workflow builds the x86_64 and aarch64 tarballs on Ubuntu 22.04, installs and starts each one as a check, and attaches them to the release when a `vX.Y` tag is pushed (the tag must match `VERSION` in `chdman_core.py`). If that release doesn't exist yet, it creates a draft one for you to add the macOS DMG to before publishing. It also runs on pull requests that change the app or packaging.
+
 ---
 
 ## Project structure
@@ -120,6 +122,7 @@ CHDMAN-Mac/
 ├── build_app.sh             # Builds the macOS .app and DMG
 ├── build_linux.sh           # Builds the Linux tarball
 ├── packaging/linux/         # Linux menu entry and installer
+├── .github/workflows/       # CI: builds the Linux release
 ├── CHDMAN.spec              # PyInstaller spec used by both build scripts
 ├── requirements.txt         # What's needed to run from source
 ├── requirements-build.txt   # Pinned build dependencies

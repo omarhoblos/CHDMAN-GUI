@@ -138,8 +138,21 @@ class PlaylistTest(unittest.TestCase):
         self.assertEqual(list(groups), ["/o/G (USA).m3u"])
 
     def test_text_is_relative(self):
-        self.assertEqual(core.m3u_text(["/o/G (Disc 1).chd", "/o/G (Disc 2).chd"]),
+        self.assertEqual(core.m3u_text("/o/G.m3u", ["/o/G (Disc 1).chd", "/o/G (Disc 2).chd"]),
                          "G (Disc 1).chd\nG (Disc 2).chd\n")
+
+    def test_per_disc_folders(self):
+        d1 = "/roms/MGS (USA) (Disc 1) (v1.0)/MGS (USA) (Disc 1) (v1.0).chd"
+        d2 = "/roms/MGS (USA) (Disc 2) (v1.0)/MGS (USA) (Disc 2) (v1.0).chd"
+        groups = core.m3u_groups([d2, d1])
+        self.assertEqual(groups, {"/roms/MGS (USA) (v1.0).m3u": [d1, d2]})
+        self.assertEqual(core.m3u_text("/roms/MGS (USA) (v1.0).m3u", groups["/roms/MGS (USA) (v1.0).m3u"]),
+                         "MGS (USA) (Disc 1) (v1.0)/MGS (USA) (Disc 1) (v1.0).chd\n"
+                         "MGS (USA) (Disc 2) (v1.0)/MGS (USA) (Disc 2) (v1.0).chd\n")
+
+    def test_unrelated_folders_not_grouped(self):
+        # Folders that aren't named after their disc don't count as per-disc folders.
+        self.assertEqual(core.m3u_groups(["/roms/a/G (Disc 1).chd", "/roms/b/G (Disc 2).chd"]), {})
 
 
 class DistroTest(unittest.TestCase):

@@ -180,12 +180,7 @@ _DISC_RE = re.compile(r"\s*[(\[]\s*(?:disc|disk|cd)\s*(\d+)(?:\s*of\s*\d+)?\s*[)
                       re.IGNORECASE)
 
 
-def disc_info(path):
-    """(title, disc number) for a multi-disc image, e.g.
-    "Game (USA) (Disc 2).cue" → ("Game (USA)", 2), or None if the name
-    has no disc tag. The title keeps every other tag, so different
-    regions or revisions stay separate games."""
-    name = os.path.splitext(os.path.basename(path))[0]
+def _parse_disc_tag(name):
     m = _DISC_RE.search(name)
     if not m:
         return None
@@ -193,25 +188,47 @@ def disc_info(path):
     return (title, int(m.group(1))) if title else None
 
 
+def disc_info(path):
+    """(title, disc number) for a multi-disc image, e.g.
+    "Game (USA) (Disc 2).cue" → ("Game (USA)", 2), or None if the name
+    has no disc tag. The title keeps every other tag, so different
+    regions or revisions stay separate games."""
+    return _parse_disc_tag(os.path.splitext(os.path.basename(path))[0])
+
+
+def _playlist_folder(path, info):
+    """Where a disc's playlist goes: beside the disc, or one level up when
+    the disc sits in a folder of its own named after it, as in
+    "Game (Disc 1)/Game (Disc 1).chd" and "Game (Disc 2)/Game (Disc 2).chd"."""
+    folder = os.path.dirname(path)
+    if _parse_disc_tag(os.path.basename(folder)) == info:
+        return os.path.dirname(folder)
+    return folder
+
+
 def m3u_groups(paths):
     """Group .chd paths into multi-disc games: {m3u path: [.chd paths in
-    disc order]}. Only games with at least two different discs in the
-    same folder get a playlist; the .m3u goes beside the discs."""
+    disc order]}. A game gets a playlist when at least two of its discs
+    share a folder, or sit in per-disc folders side by side; the .m3u goes
+    in that shared folder."""
     groups = {}
     for path in dict.fromkeys(paths):
         info = disc_info(path)
         if info:
             title, number = info
-            key = os.path.join(os.path.dirname(path), title + ".m3u")
+            key = os.path.join(_playlist_folder(path, info), title + ".m3u")
             groups.setdefault(key, []).append((number, os.path.basename(path), path))
     return {m3u: [p for _, _, p in sorted(discs)]
             for m3u, discs in groups.items()
             if len({n for n, _, _ in discs}) >= 2}
 
 
-def m3u_text(chd_paths):
-    """Playlist contents: one disc per line, relative to the playlist."""
-    return "".join(os.path.basename(p) + "\n" for p in chd_paths)
+def m3u_text(m3u_path, chd_paths):
+    """Playlist contents: one disc per line, as a path relative to the
+    playlist (always with "/", which emulators accept on every platform)."""
+    base = os.path.dirname(m3u_path)
+    return "".join(os.path.relpath(p, base).replace(os.sep, "/") + "\n"
+                   for p in chd_paths)
 
 
 # ── Checksums ─────────────────────────────────────────────────────────────────

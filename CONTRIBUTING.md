@@ -52,12 +52,15 @@ Then check by hand the parts of the app your change touches:
 - the app starts, and the window and toolbar look right in light and dark mode
 - with chdman missing, the requirements dialog shows the right install command (and with chdman installed, it doesn't appear on launch)
 - a `.cue` and an `.iso` both convert, in `Automatic`, `CD` and `DVD` mode where it applies
+- changing one `.iso`'s **Type** to CD or DVD only changes that disc, and `.cue` rows can't be changed
 - **Log source checksums** and **Verify each CHD** still log correctly, and **Create .m3u playlists** writes one playlist per multi-disc game
 - dragging files and folders onto the window adds them to the queue
 - **Stop** cancels the current file and leaves no partial `.chd` behind
 - your options are remembered after quitting and reopening
 
 If your change affects packaging, also build the app and launch the result: the DMG on macOS, or the tarball's `install.sh` on Linux.
+
+Pull requests that change the app or packaging also run the **Linux release** workflow, which builds the Linux tarballs, runs the unit tests and checks that the app installs and starts. Its results appear on the PR.
 
 ## Licensing
 

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import (QAbstractTableModel, QByteArray, QEvent, QFileInfo,
                             QModelIndex, QObject, QPoint, QRect, QSize, Qt,
                             QTimer, QUrl, Signal)
-from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont,
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QFont,
                            QFontDatabase, QGuiApplication, QIcon, QKeySequence,
                            QPainter, QPalette, QPen, QPixmap, QTextCharFormat,
                            QTextCursor)
@@ -153,6 +153,17 @@ class Job:
     output: str = ""
     note: str = ""
     in_run: bool = False
+    mode: str = ""            # "cd" / "dvd" set for this disc; "" follows Disc type
+
+    @property
+    def is_iso(self):
+        return self.path.lower().endswith(".iso")
+
+    @property
+    def type_editable(self):
+        """Only an .iso can be either type (createdvd can't read a .cue),
+        and only before it's converted."""
+        return self.is_iso and self.status in ("pending", "failed")
 
 
 COL_NAME, COL_TYPE, COL_FOLDER, COL_STATUS = range(4)
@@ -194,7 +205,8 @@ class JobModel(QAbstractTableModel):
             if col == COL_NAME:
                 return os.path.basename(job.path)
             if col == COL_TYPE:
-                return "DVD" if self.command_for(job) == "createdvd" else "CD"
+                kind = "DVD" if self.command_for(job) == "createdvd" else "CD"
+                return f"{kind} ▾" if job.type_editable else kind
             if col == COL_FOLDER:
                 return short_dir(job.path)
             if col == COL_STATUS:
@@ -208,10 +220,19 @@ class JobModel(QAbstractTableModel):
             if col in (COL_NAME, COL_FOLDER):
                 return job.path
             if col == COL_TYPE:
-                return f"chdman {self.command_for(job)}"
+                tip = f"chdman {self.command_for(job)}"
+                if not job.is_iso:
+                    return tip + " (a .cue is always converted as a CD)"
+                if job.mode:
+                    tip += " (set for this disc)"
+                if job.type_editable:
+                    tip += "\nClick to choose CD or DVD for this disc"
+                return tip
             if col == COL_STATUS and job.note:
                 return job.note
         elif role == Qt.ForegroundRole and col in (COL_TYPE, COL_FOLDER):
+            if col == COL_TYPE and job.mode:   # chosen for this disc: full colour
+                return None
             return QApplication.palette().color(QPalette.PlaceholderText)
         elif role == Qt.TextAlignmentRole and col == COL_TYPE:
             return int(Qt.AlignCenter)
@@ -221,7 +242,12 @@ class JobModel(QAbstractTableModel):
 
     # Helpers
     def command_for(self, job):
-        return job.cmd or core.resolve_command(job.path, self.disc_mode)
+        """The chdman command a job uses: fixed once it starts, otherwise
+        its own CD/DVD choice, or else the Disc type default."""
+        return job.cmd or core.resolve_command(job.path, job.mode or self.disc_mode)
+
+    def default_kind(self, job):
+        return "DVD" if core.resolve_command(job.path, self.disc_mode) == "createdvd" else "CD"
 
     @staticmethod
     def status_text(job):
@@ -360,7 +386,7 @@ class QueueView(QTableView):
         h.setSectionResizeMode(COL_TYPE, QHeaderView.Fixed)
         h.setSectionResizeMode(COL_FOLDER, QHeaderView.Interactive)
         h.setSectionResizeMode(COL_STATUS, QHeaderView.Fixed)
-        self.setColumnWidth(COL_TYPE, 56)
+        self.setColumnWidth(COL_TYPE, 66)
         self.setColumnWidth(COL_FOLDER, 220)
         self.setColumnWidth(COL_STATUS, 200)
 
@@ -850,6 +876,7 @@ class MainWindow(QMainWindow):
         self.table.files_dropped.connect(self.add_paths)
         self.table.customContextMenuRequested.connect(self._context_menu)
         self.table.doubleClicked.connect(self._open_job)
+        self.table.clicked.connect(self._cell_clicked)
         self.table.selectionModel().selectionChanged.connect(lambda *_: self._update_state())
         self.model.rowsInserted.connect(lambda *_: self._update_state())
         self.model.rowsRemoved.connect(lambda *_: self._update_state())
@@ -1019,7 +1046,7 @@ class MainWindow(QMainWindow):
             "auto": ".cue as CD, .iso as DVD (PS2, PSP)",
             "cd":   "Everything as CD (createcd)",
             "dvd":  ".iso as DVD; .cue is always CD",
-        }[mode])
+        }[mode] + " · click a disc's Type to change it")
         self.model.refresh_all()
 
     # ── Adding and removing ───────────────────────────────────────────────────
@@ -1088,10 +1115,44 @@ class MainWindow(QMainWindow):
         failed = [j for j in jobs if j.status == "failed"]
         if failed:
             menu.addAction("Retry", lambda: self._retry_failed(failed))
+        editable = [j for j in jobs if j.type_editable]
+        if editable:
+            menu.addSeparator()
+            self._add_type_choices(menu.addMenu("Convert As"), editable)
         menu.addSeparator()
         remove = menu.addAction("Remove from Queue", self._remove_selected)
         remove.setEnabled(any(j.status != "active" for j in jobs))
         menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    # ── Per-disc CD / DVD ─────────────────────────────────────────────────────
+    def _add_type_choices(self, menu, jobs):
+        """Default / CD / DVD items that set the type of jobs, checked to
+        show their current choice when they all agree."""
+        modes = {j.mode for j in jobs}
+        defaults = {self.model.default_kind(j) for j in jobs}
+        default_label = f"Default ({defaults.pop()})" if len(defaults) == 1 else "Default"
+        group = QActionGroup(menu)
+        for mode, label in (("", default_label), ("cd", "CD (createcd)"),
+                            ("dvd", "DVD (createdvd)")):
+            action = menu.addAction(label, lambda m=mode: self._set_disc_type(jobs, m))
+            action.setCheckable(True)
+            action.setChecked(modes == {mode})
+            group.addAction(action)
+
+    def _set_disc_type(self, jobs, mode):
+        for job in jobs:
+            if job.type_editable:
+                job.mode = mode
+                self.model.job_changed(job)
+
+    def _cell_clicked(self, index):
+        job = self.model.jobs[index.row()]
+        if index.column() != COL_TYPE or not job.type_editable:
+            return
+        menu = QMenu(self)
+        self._add_type_choices(menu, [job])
+        rect = self.table.visualRect(index)
+        menu.exec(self.table.viewport().mapToGlobal(rect.bottomLeft()))
 
     def _open_job(self, index):
         job = self.model.jobs[index.row()]
@@ -1141,7 +1202,7 @@ class MainWindow(QMainWindow):
             self._finish()
             return
         job.status = "active"
-        job.cmd = core.resolve_command(job.path, self.model.disc_mode)
+        job.cmd = core.resolve_command(job.path, job.mode or self.model.disc_mode)
         job.output = core.output_path(
             job.path, self.out_folder if self.use_out_folder else None)
         job.phase, job.percent, job.fraction, job.note = "", 0.0, 0.0, ""
@@ -1224,7 +1285,7 @@ class MainWindow(QMainWindow):
             if any(j.status != "done" for j in jobs):
                 self._log(f"Skipped {name}: not every disc was converted\n", "dim")
                 continue
-            text = core.m3u_text(chds)
+            text = core.m3u_text(m3u, chds)
             try:
                 if os.path.exists(m3u):
                     with open(m3u, encoding="utf-8", errors="replace") as f:
