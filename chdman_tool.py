@@ -6,6 +6,8 @@ import threading
 import os
 import re
 import sys
+import json
+import atexit
 import zlib
 import hashlib
 
@@ -105,6 +107,26 @@ def find_homebrew():
             return p
     return None
 
+# ── Settings (persist between launches) ───────────────────────────────────────
+SETTINGS_PATH = os.path.expanduser(
+    "~/Library/Application Support/CHDMAN/settings.json")
+
+def load_settings():
+    try:
+        with open(SETTINGS_PATH) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def save_settings(settings):
+    try:
+        os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+        with open(SETTINGS_PATH, "w") as f:
+            json.dump(settings, f, indent=2)
+    except OSError:
+        pass  # non-fatal: the setting just won't stick
+
 def check_prereqs():
     """Returns list of (label, ok, detail, fix_cmd) tuples."""
     results = []
@@ -195,14 +217,14 @@ def parse_drop_data(data):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class PrereqDialog(tk.Toplevel):
-    def __init__(self, parent):
+    def __init__(self, parent, results=None):
         super().__init__(parent)
         self.title("SYSTEM CHECK")
         self.configure(bg=BG)
         self.resizable(False, False)
         self.grab_set()
 
-        results = check_prereqs()
+        results = results if results is not None else check_prereqs()
         all_ok  = all(ok for _, ok, _, _ in results)
 
         # Title bar
@@ -232,6 +254,23 @@ class PrereqDialog(tk.Toplevel):
 
         # Divider
         tk.Frame(self, bg=DIM2, height=1).pack(fill="x", padx=20, pady=10)
+
+        # Once everything passes, let the user skip this dialog on future
+        # launches. It still appears if a requirement goes missing later.
+        if all_ok:
+            settings = parent.settings
+            skip_row = tk.Frame(self, bg=BG, padx=20)
+            skip_row.pack(fill="x")
+
+            def _toggle_skip():
+                settings["skip_preflight"] = not settings.get("skip_preflight", False)
+                save_settings(settings)
+                self._skip_chip.set_selected(settings["skip_preflight"])
+
+            self._skip_chip = Chip(skip_row, "DON'T SHOW AGAIN WHEN ALL CHECKS PASS",
+                                   _toggle_skip, check=True)
+            self._skip_chip.set_selected(settings.get("skip_preflight", False))
+            self._skip_chip.pack(side="left")
 
         # Bottom bar
         btn_row = tk.Frame(self, bg=BG, padx=20, pady=10)
@@ -651,6 +690,7 @@ class App(BaseClass):
         self.title("CHDMAN")
         self.configure(bg=BG)
         self.resizable(True, True)
+        self._build_menu()
 
         self.jobs       = []
         self.out_folder = tk.StringVar()
@@ -659,6 +699,7 @@ class App(BaseClass):
         self._muted     = False
         self._pulse_id  = None
         self._current_proc = None
+        self.settings    = load_settings()
         self.disc_mode   = "auto"
         self.hash_source = False
         self.verify_chd  = False
@@ -677,6 +718,10 @@ class App(BaseClass):
 
         start_music()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        # Cmd+Q / CHDMAN → Quit bypasses WM_DELETE_WINDOW on macOS, which left
+        # the afplay music process running after the app exited.
+        self.createcommand("::tk::mac::Quit", self._on_close)
+        atexit.register(stop_music)
         self.after(300, self._run_prereq_check)
         self._fit_to_screen()
 
@@ -1255,7 +1300,24 @@ class App(BaseClass):
         self._update_hud()
 
     def _run_prereq_check(self):
-        PrereqDialog(self)
+        """Startup check: skipped when the user opted out and everything still
+        passes; shown anyway if a requirement has gone missing."""
+        results = check_prereqs()
+        all_ok = all(ok for _, ok, _, _ in results)
+        if all_ok and self.settings.get("skip_preflight"):
+            return
+        PrereqDialog(self, results)
+
+    def _build_menu(self):
+        # macOS app menu (the "CHDMAN" menu): lets the user run the check on
+        # demand even after hiding it at startup.
+        menubar = tk.Menu(self)
+        app_menu = tk.Menu(menubar, name="apple", tearoff=False)
+        app_menu.add_command(label="Run Pre-flight Check…",
+                             command=lambda: PrereqDialog(self))
+        app_menu.add_separator()
+        menubar.add_cascade(menu=app_menu)
+        self.config(menu=menubar)
 
     def _install_chdman(self):
         # Check if chdman is already available
