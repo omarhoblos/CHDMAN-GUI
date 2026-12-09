@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=CHDMAN
+GenericName=Disc Image Converter
+Comment=Batch convert .cue and .iso disc images to .chd
+Exec=chdman-gui %F
+Icon=io.github.omarhoblos.chdman
+Terminal=false
+Categories=Utility;Archiving;Qt;
+MimeType=application/x-cue;application/x-cd-image;application/vnd.efi.iso;
+Keywords=chd;chdman;mame;cue;iso;bin;disc;rom;emulator;
+StartupWMClass=chdman-gui

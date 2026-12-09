@@ -13,14 +13,14 @@ body:
     id: app-version
     attributes:
       label: CHDMAN version
-      description: Shown at the bottom right of the window, e.g. v2.3
+      description: Shown in About CHDMAN, e.g. 3.0
     validations:
       required: true
   - type: input
-    id: macos
+    id: os
     attributes:
-      label: macOS version and chip
-      placeholder: e.g. macOS 15.2, Apple silicon (M2)
+      label: Operating system
+      placeholder: e.g. macOS 15.2 on Apple silicon (M2), Ubuntu 24.04, Fedora 42 (KDE, Wayland)
     validations:
       required: true
   - type: dropdown
@@ -28,8 +28,9 @@ body:
     attributes:
       label: How do you run the app?
       options:
-        - Downloaded DMG
-        - Built with build_app.sh
+        - Downloaded DMG (macOS)
+        - Downloaded Linux build (install.sh)
+        - Built with build_app.sh or build_linux.sh
         - From source (python3 chdman_tool.py)
     validations:
       required: true

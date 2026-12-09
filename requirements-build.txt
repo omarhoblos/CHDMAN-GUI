@@ -1,5 +1,5 @@
-# Pinned versions used to build the standalone CHDMAN.app (see build_app.sh).
+# Pinned versions used to build the standalone app (see build_app.sh and
+# build_linux.sh).
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.11
-pillow==13.0.0
-tkinterdnd2==0.7.0
+PySide6-Essentials==6.12.1

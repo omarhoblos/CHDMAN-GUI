@@ -1,0 +1,142 @@
+# Builds the Linux release of CHDMAN (CHDMAN-<version>-linux-<arch>.tar.gz)
+# for x86_64 and aarch64, checks that it installs and starts, and attaches
+# it to the GitHub release when a version tag is pushed.
+#
+#   Pull requests that touch the app or packaging: build and test only,
+#   with the tarballs kept as workflow artifacts.
+#   Tag vX.Y (matching VERSION in chdman_core.py): also upload the
+#   tarballs to the release for that tag. If there's no release yet, a
+#   draft one is created, ready for the macOS DMG to be added before
+#   publishing.
+#   Run workflow (Actions tab): build and test any branch on demand.
+name: Linux release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "chdman_tool.py"
+      - "chdman_core.py"
+      - "CHDMAN.spec"
+      - "build_linux.sh"
+      - "requirements-build.txt"
+      - "packaging/linux/**"
+      - "assets/icon.png"
+      - "tests/**"
+      - ".github/workflows/linux-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The build machine's glibc is the floor for the finished app.
+          # Qt's x86_64 wheels need glibc 2.34, so Ubuntu 22.04 (2.35) works:
+          # the build runs on Ubuntu 22.04+, Fedora 35+ and Arch.
+          - arch: x86_64
+            runner: ubuntu-22.04
+          # Qt's aarch64 wheels need glibc 2.39, so this one is built on
+          # Ubuntu 24.04: it runs on Ubuntu 24.04+, Fedora 40+ and Arch.
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install Qt's system libraries
+        # PyInstaller bundles these from the build machine, and the icon
+        # step and smoke test need them to start Qt.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libfontconfig1 libdbus-1-3 \
+            libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
+
+      - name: Check the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          VERSION="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' chdman_core.py)"
+          if [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match VERSION = \"$VERSION\" in chdman_core.py"
+            exit 1
+          fi
+
+      - name: Run unit tests
+        run: python -m unittest discover tests
+
+      - name: Build
+        env:
+          PYTHON: python
+        run: sh build_linux.sh
+
+      - name: Install and start it
+        # Installs into a throwaway home with install.sh, then starts the
+        # app headless. It shows the "chdman is missing" dialog and waits,
+        # so still running when the timeout hits (exit 124) is a pass.
+        run: |
+          TARBALL="$(ls CHDMAN-*-linux-${{ matrix.arch }}.tar.gz)"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME" "$RUNNER_TEMP/unpack"
+          tar -C "$RUNNER_TEMP/unpack" -xzf "$TARBALL"
+          "$RUNNER_TEMP"/unpack/*/install.sh
+          test -x "$HOME/.local/bin/chdman-gui"
+          test -f "$HOME/.local/share/applications/io.github.omarhoblos.chdman.desktop"
+          test -f "$HOME/.local/share/icons/hicolor/512x512/apps/io.github.omarhoblos.chdman.png"
+          set +e
+          QT_QPA_PLATFORM=offscreen timeout 15 "$HOME/.local/bin/chdman-gui" 2>&1 | tee app.log
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" -ne 124 ]; then
+            echo "::error::chdman-gui exited early with code $code"
+            exit 1
+          fi
+          "$RUNNER_TEMP"/unpack/*/install.sh --uninstall
+          test ! -e "$HOME/.local/bin/chdman-gui"
+        shell: bash
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chdman-linux-${{ matrix.arch }}
+          path: CHDMAN-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Attach to release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: chdman-linux-*
+          merge-multiple: true
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "CHDMAN ${GITHUB_REF_NAME#v}" \
+              --notes "Linux builds attached by CI. Add the macOS DMG, then publish."
+          fi
+          gh release upload "$GITHUB_REF_NAME" CHDMAN-*-linux-*.tar.gz --clobber
