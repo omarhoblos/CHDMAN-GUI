@@ -4,7 +4,7 @@ Thanks for helping out! Bug reports, fixes and new features are all welcome.
 
 ## Reporting bugs and asking for features
 
-Open an [issue](https://github.com/omarhoblos/CHDMAN-Mac/issues/new/choose) and pick the bug report or feature request template. For bugs, please include:
+Open an [issue](https://github.com/omarhoblos/CHDMAN-GUI/issues/new/choose) and pick the bug report or feature request template. For bugs, please include:
 
 - your CHDMAN version (shown in **About CHDMAN**) and your operating system: macOS version and chip (Apple silicon or Intel), or Linux distribution and desktop (GNOME, KDE…; X11 or Wayland)
 - your chdman version (`chdman --help | head -1`)
