@@ -139,4 +139,6 @@ Bug reports, ideas and pull requests are welcome. Open an [issue](https://github
 
 ## License
 
-Personal use. chdman is part of [MAME](https://www.mamedev.org/) and subject to its own license.
+CHDMAN is released under the [MIT License](LICENSE).
+
+chdman itself is part of [MAME](https://www.mamedev.org/) and subject to its own license. CHDMAN doesn't include it; it runs the copy you install.

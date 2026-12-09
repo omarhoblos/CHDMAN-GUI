@@ -64,4 +64,4 @@ Pull requests that change the app or packaging also run the **Linux release** wo
 
 ## Licensing
 
-This project doesn't have an open-source license yet (see [License](README.md#license)). Please keep that in mind before contributing larger pieces of work.
+CHDMAN is released under the [MIT License](LICENSE). By contributing, you agree that your contributions are licensed under it too.
