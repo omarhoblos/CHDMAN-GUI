@@ -32,6 +32,9 @@ The app includes a pre-flight check on startup that will guide you if `chdman` i
 - One-click install shortcut if chdman is missing
 - Console output log for each conversion
 - Saves `.chd` next to the source file, or to a custom output folder
+- **Disc mode** toggle — `AUTO`, `CD` (`chdman createcd`) or `DVD` (`chdman createdvd`); each queued file shows which one it will use
+- **Hash source** — logs size, CRC32, MD5 and SHA-1 of every source file (each track `.bin` plus the `.cue`, or the `.iso`) for matching against Redump / No-Intro dats
+- **Verify CHD** — runs `chdman verify` on each finished `.chd` and marks the job failed if the data doesn't check out
 
 ---
 
@@ -41,6 +44,8 @@ The app includes a pre-flight check on startup that will guide you if `chdman` i
 |---|---|
 | `.cue` | CUE sheet + associated audio/data tracks |
 | `.iso` | Standard ISO disc image |
+
+**Disc mode:** `AUTO` converts `.cue` files with `createcd` and `.iso` files with `createdvd` (right for PS2, PSP and other DVD-based dumps). Use `CD` to force `createcd` for CD-based ISOs. `createdvd` can only read raw ISO data, so `.cue` files always use `createcd`.
 
 Output is always `.chd` (Compressed Hunks of Data) — a lossless compressed format commonly used in emulators like RetroArch and MAME.
 

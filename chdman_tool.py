@@ -4,7 +4,10 @@ from tkinter import filedialog, ttk
 import subprocess
 import threading
 import os
+import re
 import sys
+import zlib
+import hashlib
 
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES
@@ -18,7 +21,7 @@ try:
 except Exception:
     HAS_PIL = False
 
-VERSION = "2.2"
+VERSION = "2.3"
 
 # ── PS1 Color Palette ─────────────────────────────────────────────────────────
 BG         = "#0B0820"
@@ -126,6 +129,52 @@ def check_prereqs():
     ))
 
     return results
+
+# ── Disc mode ─────────────────────────────────────────────────────────────────
+# "auto": .iso → createdvd (PS2 / PSP and other DVD-based dumps), else createcd
+# "cd"  : always createcd (chdman also accepts a 2048-byte .iso as a CD)
+# "dvd" : createdvd for .iso; .cue still uses createcd, since createdvd
+#         can only read raw ISO data
+DISC_MODES = ("auto", "cd", "dvd")
+
+def resolve_command(path, mode):
+    """Return the chdman subcommand to use for a source file."""
+    if not path.lower().endswith(".iso"):
+        return "createcd"
+    return "createcd" if mode == "cd" else "createdvd"
+
+# ── Checksums ─────────────────────────────────────────────────────────────────
+HASH_CHUNK = 4 * 1024 * 1024
+_CUE_FILE_RE = re.compile(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))\s+\S+', re.IGNORECASE)
+
+def source_files(path):
+    """The files that make up a disc image, in Redump dat order: each track
+    file a .cue references followed by the .cue itself, or just the .iso."""
+    if not path.lower().endswith(".cue"):
+        return [path]
+    tracks = []
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                m = _CUE_FILE_RE.match(line)
+                if m:
+                    name = m.group(1) or m.group(2)
+                    tracks.append(os.path.join(os.path.dirname(path), name))
+    except OSError:
+        pass
+    return tracks + [path]
+
+def hash_file(path):
+    """Size, CRC32, MD5 and SHA-1 of a file, computed in one pass."""
+    crc, md5, sha1, size = 0, hashlib.md5(), hashlib.sha1(), 0
+    with open(path, "rb") as f:
+        while chunk := f.read(HASH_CHUNK):
+            crc = zlib.crc32(chunk, crc)
+            md5.update(chunk)
+            sha1.update(chunk)
+            size += len(chunk)
+    return {"size": size, "crc32": f"{crc:08x}",
+            "md5": md5.hexdigest(), "sha1": sha1.hexdigest()}
 
 def parse_drop_data(data):
     paths, data = [], data.strip()
@@ -545,6 +594,48 @@ class RetroBtn(tk.Frame):
         self._draw(self._bg_c)
 
 
+class Chip(tk.Label):
+    """Small clickable option chip; lit cyan when selected. With check=True it
+    renders as a [x] / [ ] checkbox."""
+
+    def __init__(self, parent, text, command, check=False):
+        super().__init__(parent, font=FONT_XS, padx=8, pady=3, bd=0,
+                         cursor="hand2")
+        self._label = text
+        self._check = check
+        self._selected = False
+        self._enabled = True
+        self.bind("<Button-1>", lambda e: self._enabled and command())
+        self.bind("<Enter>", lambda e: self._hover(True))
+        self.bind("<Leave>", lambda e: self._hover(False))
+        self._render()
+
+    def set_selected(self, on):
+        self._selected = on
+        self._render()
+
+    def set_enabled(self, on):
+        self._enabled = on
+        self.config(cursor="hand2" if on else "arrow")
+        self._render()
+
+    def _hover(self, inside):
+        if self._enabled and not self._selected:
+            self.config(fg=MAGENTA if inside else DIM)
+
+    def _render(self):
+        text = self._label
+        if self._check:
+            text = ("[x] " if self._selected else "[ ] ") + text
+        if not self._enabled:
+            bg, fg = PANEL_BOT, (CYAN_D if self._selected else DIM2)
+        elif self._selected:
+            bg, fg = CYAN, "#000000"
+        else:
+            bg, fg = PANEL_TOP, DIM
+        self.config(text=text, bg=bg, fg=fg)
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  MAIN APP
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -568,10 +659,14 @@ class App(BaseClass):
         self._muted     = False
         self._pulse_id  = None
         self._current_proc = None
+        self.disc_mode   = "auto"
+        self.hash_source = False
+        self.verify_chd  = False
 
         self._build_header()
         self._build_queue()
         self._build_output_folder()
+        self._build_options()
         self._build_run()
         self._build_log()
         self._build_hud()
@@ -671,7 +766,7 @@ class App(BaseClass):
 
     # ── Queue ─────────────────────────────────────────────────────────────────
     def _build_queue(self):
-        wrap = tk.Frame(self, bg=BG, padx=20, pady=16)
+        wrap = tk.Frame(self, bg=BG, padx=20, pady=10)
         wrap.pack(fill="x")
 
         # Section header with glow
@@ -713,7 +808,7 @@ class App(BaseClass):
 
     # ── Output folder ─────────────────────────────────────────────────────────
     def _build_output_folder(self):
-        wrap = tk.Frame(self, bg=BG, padx=20, pady=16)
+        wrap = tk.Frame(self, bg=BG, padx=20, pady=10)
         wrap.pack(fill="x")
 
         GlowLabel(wrap, "[ OUTPUT FOLDER ]", font=FONT_UI, fg=CYAN).pack(
@@ -738,6 +833,52 @@ class App(BaseClass):
             b.bind("<Button-1>", lambda e, c=cmd: c())
             b.bind("<Enter>",    lambda e, w=b: w.config(fg=MAGENTA))
             b.bind("<Leave>",    lambda e, w=b: w.config(fg=CYAN))
+
+    # ── Options ───────────────────────────────────────────────────────────────
+    def _build_options(self):
+        row = tk.Frame(self, bg=BG, padx=20)
+        row.pack(fill="x", pady=(0, 10))
+
+        tk.Label(row, text="MODE", bg=BG, fg=CYAN, font=FONT_HUD).pack(
+            side="left", padx=(0, 8))
+        self._mode_chips = {}
+        for mode in DISC_MODES:
+            chip = Chip(row, mode.upper(), lambda m=mode: self._set_disc_mode(m))
+            chip.pack(side="left", padx=(0, 4))
+            self._mode_chips[mode] = chip
+
+        self._verify_chip = Chip(row, "VERIFY CHD", self._toggle_verify, check=True)
+        self._verify_chip.pack(side="right")
+        self._hash_chip = Chip(row, "HASH SOURCE", self._toggle_hash, check=True)
+        self._hash_chip.pack(side="right", padx=(0, 6))
+
+        self._set_disc_mode(self.disc_mode)
+
+    def _set_disc_mode(self, mode):
+        self.disc_mode = mode
+        for m, chip in self._mode_chips.items():
+            chip.set_selected(m == mode)
+        for job in self.jobs:
+            if job["status"] == "pending":
+                self._update_job_mode(job)
+
+    def _toggle_hash(self):
+        self.hash_source = not self.hash_source
+        self._hash_chip.set_selected(self.hash_source)
+
+    def _toggle_verify(self):
+        self.verify_chd = not self.verify_chd
+        self._verify_chip.set_selected(self.verify_chd)
+
+    def _set_options_enabled(self, on):
+        for chip in (*self._mode_chips.values(), self._hash_chip, self._verify_chip):
+            chip.set_enabled(on)
+
+    def _update_job_mode(self, job):
+        cmd = resolve_command(job["cue"], self.disc_mode)
+        job["cmd"] = cmd
+        job["mode_lbl"].config(text="DVD" if cmd == "createdvd" else "CD",
+                               fg=MAGENTA if cmd == "createdvd" else CYAN_D)
 
     # ── Run bar ───────────────────────────────────────────────────────────────
     def _build_run(self):
@@ -775,7 +916,7 @@ class App(BaseClass):
 
     # ── Log ───────────────────────────────────────────────────────────────────
     def _build_log(self):
-        wrap = tk.Frame(self, bg=BG, padx=20, pady=8)
+        wrap = tk.Frame(self, bg=BG, padx=20, pady=4)
         wrap.pack(fill="both", expand=True)
 
         GlowLabel(wrap, "[ CONSOLE OUTPUT ]", font=FONT_UI, fg=CYAN).pack(
@@ -894,6 +1035,11 @@ class App(BaseClass):
                                    font=("Courier New", 10, "bold"), width=6)
         job["icon_lbl"].pack(side="left", padx=(4, 0))
 
+        # CD / DVD tag — which chdman command this file will use
+        job["mode_lbl"] = tk.Label(row, bg=row_bg, font=FONT_HUD, width=4)
+        job["mode_lbl"].pack(side="left")
+        self._update_job_mode(job)
+
         # Filename
         name = os.path.basename(cue_path)
         job["name_lbl"] = tk.Label(row, text=name, bg=row_bg, fg=TEXT,
@@ -983,6 +1129,7 @@ class App(BaseClass):
         if not pending:
             return
         self._running = True
+        self._set_options_enabled(False)
         self.run_btn.disable("  RUNNING...  ")
         self.progress.start_indeterminate()
         self.log.configure(state="normal")
@@ -1003,50 +1150,97 @@ class App(BaseClass):
         self._log(f"  FILE : {os.path.basename(job['cue'])}\n", "hdr")
         self._log(f"  IN   : {job['cue']}\n", "dim")
         self._log(f"  OUT  : {out}\n", "dim")
+        self._log(f"  MODE : {job['cmd']}\n", "dim")
         self._log(f"{'='*60}\n\n", "dim")
-        threading.Thread(target=self._worker, args=(job, out, rest), daemon=True).start()
+        opts = {"hash": self.hash_source, "verify": self.verify_chd}
+        threading.Thread(target=self._worker, args=(job, out, rest, opts),
+                         daemon=True).start()
 
-    def _worker(self, job, out, rest):
-        # Skip if the output file is already there
-        if os.path.exists(out):
-            self.after(0, self._set_job_status, job, "done")
-            self.after(0, self._log,
-                       "  >> SKIPPED — output file already exists\n", "ok")
-            self.after(0, self._convert_next, rest)
-            return
+    # Worker-thread helpers: UI updates go through self.after().
+    def _wlog(self, text, tag=None):
+        self.after(0, self._log, text, tag)
 
-        # Re-resolve chdman each run, in case it was just installed
-        cmd = [find_chdman(), "createcd", "-i", job["cue"], "-o", out]
+    def _wstatus(self, text, color=DIM):
+        self.after(0, self._set_status, text, color)
+
+    def _worker(self, job, out, rest, opts):
+        name = os.path.basename(job["cue"])
+        ok = True
         try:
-            out_dir = os.path.dirname(out)
-            if out_dir:
-                os.makedirs(out_dir, exist_ok=True)
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True)
-            self._current_proc = proc
-            for line in proc.stdout:
-                self.after(0, self._log, "  " + line)
-            proc.wait()
-            if proc.returncode == 0:
-                self.after(0, self._set_job_status, job, "done")
-                self.after(0, self._log, "\n  >> DONE\n", "ok")
-                self.after(0, play, "Ping")
+            if opts["hash"]:
+                self._wstatus(f">> HASHING {name}", CYAN)
+                self._hash_sources(job["cue"])
+
+            if os.path.exists(out):
+                self._wlog("  >> SKIPPED CONVERSION — output file already exists\n", "ok")
             else:
-                self.after(0, self._set_job_status, job, "failed")
-                self.after(0, self._log,
-                           f"\n  !! FAILED (exit {proc.returncode})\n", "err")
-                self.after(0, play, "Basso")
+                self._wstatus(f">> {name}", ORANGE)
+                out_dir = os.path.dirname(out)
+                if out_dir:
+                    os.makedirs(out_dir, exist_ok=True)
+                # Re-resolve chdman each run, in case it was just installed
+                code = self._run_chdman([job["cmd"], "-i", job["cue"], "-o", out])
+                ok = code == 0
+                if not ok:
+                    self._wlog(f"\n  !! FAILED (exit {code})\n", "err")
+
+            if ok and opts["verify"]:
+                self._wstatus(f">> VERIFYING {os.path.basename(out)}", CYAN)
+                self._wlog("\n  >> VERIFYING CHD\n", "hdr")
+                code = self._run_chdman(["verify", "-i", out])
+                ok = code == 0
+                if ok:
+                    self._wlog("  >> VERIFIED — CHD data matches its SHA-1\n", "ok")
+                else:
+                    self._wlog(f"  !! VERIFY FAILED (exit {code}) — CHD may be corrupt\n", "err")
+
+            if ok:
+                self._wlog("\n  >> DONE\n", "ok")
+                self.after(0, play, "Ping")
         except FileNotFoundError:
-            self.after(0, self._set_job_status, job, "failed")
-            self.after(0, self._log,
-                       "  !! ERROR: 'chdman' not found — click INSTALL CHDMAN\n", "err")
-            self.after(0, play, "Basso")
+            ok = False
+            self._wlog("  !! ERROR: 'chdman' not found — click INSTALL CHDMAN\n", "err")
+        except OSError as e:
+            ok = False
+            self._wlog(f"  !! ERROR: {e}\n", "err")
         finally:
             self._current_proc = None
+            if not ok:
+                self.after(0, play, "Basso")
+            self.after(0, self._set_job_status, job, "done" if ok else "failed")
             self.after(0, self._convert_next, rest)
+
+    def _run_chdman(self, args):
+        """Run chdman with args, streaming its output to the log. Returns the
+        exit code; raises FileNotFoundError if chdman isn't installed."""
+        proc = subprocess.Popen([find_chdman(), *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        self._current_proc = proc
+        for line in proc.stdout:
+            self._wlog("  " + line)
+        return proc.wait()
+
+    def _hash_sources(self, path):
+        """Log size / CRC32 / MD5 / SHA-1 for each source file, for matching
+        against Redump or No-Intro dats. Missing files are reported, not fatal:
+        chdman will fail on them with its own error."""
+        self._wlog("  >> SOURCE CHECKSUMS\n", "hdr")
+        for f in source_files(path):
+            self._wlog(f"  {os.path.basename(f)}\n")
+            try:
+                h = hash_file(f)
+            except OSError as e:
+                self._wlog(f"    !! could not read: {e.strerror}\n", "err")
+                continue
+            self._wlog(f"    size   {h['size']}\n"
+                       f"    crc32  {h['crc32']}\n"
+                       f"    md5    {h['md5']}\n"
+                       f"    sha1   {h['sha1']}\n", "dim")
+        self._wlog("\n")
 
     def _finish_all(self):
         self._running = False
+        self._set_options_enabled(True)
         self._stop_pulse()
         self.progress.stop()
         self.run_btn.enable("  CONVERT ALL  ")
