@@ -161,6 +161,12 @@ Bug reports, ideas and pull requests are welcome. Open an [issue](https://github
 
 ---
 
+## Credits
+
+CHDMAN started as a fork of [bumsar1/CHDMAN-Mac](https://github.com/bumsar1/CHDMAN-Mac), a Tk app for macOS by bumsar1. Version 3.0 rewrote it with Qt, and it now runs on macOS, Windows and Linux.
+
+---
+
 ## License
 
 CHDMAN is released under the [MIT License](LICENSE).
