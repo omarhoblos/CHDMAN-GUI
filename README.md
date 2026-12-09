@@ -18,7 +18,7 @@ A retro PS1-themed macOS app for batch converting `.cue` and `.iso` disc images 
 
 Open the `.dmg`, drag **CHDMAN.app** into your Applications folder, and you're done. No Python or Homebrew required — everything is bundled inside the app.
 
-The app includes a pre-flight check on startup that will guide you if `chdman` is missing.
+The app includes a pre-flight check on startup that will guide you if `chdman` is missing. Once everything passes, you can tick **Don't show again when all checks pass** to skip it on future launches. It still reappears on its own if a requirement goes missing, and you can run it any time from **CHDMAN → Run Pre-flight Check…** in the menu bar.
 
 ---
 
@@ -28,7 +28,7 @@ The app includes a pre-flight check on startup that will guide you if `chdman` i
 - Drag & drop support for `.cue` and `.iso` files
 - PS1-style UI with custom gradient widgets and glow effects
 - Crash Bandicoot theme music with mute toggle
-- Pre-flight system check (Homebrew + chdman) on startup
+- Pre-flight system check (Homebrew + chdman) on startup, with an option to skip it once all checks pass (saved in `~/Library/Application Support/CHDMAN/settings.json`); rerun it from **CHDMAN → Run Pre-flight Check…**
 - One-click install shortcut if chdman is missing
 - Console output log for each conversion
 - Saves `.chd` next to the source file, or to a custom output folder
