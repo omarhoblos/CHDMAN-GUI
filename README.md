@@ -14,7 +14,7 @@ A retro PS1-themed macOS app for batch converting `.cue` and `.iso` disc images 
 
 ## Download
 
-👉 **[Download latest release (DMG)](https://github.com/bumsar1/CHDMAN-Mac/releases/latest)**
+👉 **[Download latest release (DMG)](https://github.com/omarhoblos/CHDMAN-Mac/releases/latest)**
 
 Open the `.dmg`, drag **CHDMAN.app** into your Applications folder, and you're done. No Python or Homebrew required — everything is bundled inside the app.
 
@@ -64,7 +64,7 @@ If you prefer to run from source:
 
 **Option A — Build the .app**
 ```bash
-git clone https://github.com/bumsar1/CHDMAN-Mac.git
+git clone https://github.com/omarhoblos/CHDMAN-Mac.git
 cd CHDMAN-Mac
 bash build_app.sh
 ```
