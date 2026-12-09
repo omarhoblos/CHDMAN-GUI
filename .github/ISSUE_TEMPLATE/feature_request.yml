@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest an idea or improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: Describe the problem or the workflow this would help with.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: How do you picture it working?
+      description: Optional. A rough idea is fine, as is a chdman command the app could run.

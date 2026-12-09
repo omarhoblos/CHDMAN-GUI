@@ -102,6 +102,12 @@ CHDMAN/
 
 ---
 
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Open an [issue](https://github.com/omarhoblos/CHDMAN-Mac/issues) or see [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up, test and submit a change.
+
+---
+
 ## License
 
 Personal use. chdman is part of [MAME](https://www.mamedev.org/) and subject to its own license.
