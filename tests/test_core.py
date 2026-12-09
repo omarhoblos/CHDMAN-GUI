@@ -7,10 +7,14 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import chdman_core as core  # noqa: E402
+
+# Test paths are written with "/"; this gives the platform's own form.
+P = os.path.normpath
 
 
 class ResolveCommandTest(unittest.TestCase):
@@ -26,10 +30,10 @@ class ResolveCommandTest(unittest.TestCase):
 
 class OutputPathTest(unittest.TestCase):
     def test_beside_source(self):
-        self.assertEqual(core.output_path("/a/b/Game (USA).cue"), "/a/b/Game (USA).chd")
+        self.assertEqual(core.output_path(P("/a/b/Game (USA).cue")), P("/a/b/Game (USA).chd"))
 
     def test_custom_folder(self):
-        self.assertEqual(core.output_path("/a/b/Game.iso", "/out"), "/out/Game.chd")
+        self.assertEqual(core.output_path(P("/a/b/Game.iso"), P("/out")), P("/out/Game.chd"))
 
 
 class ProgressTest(unittest.TestCase):
@@ -60,7 +64,7 @@ class FilesTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def write(self, rel, data=b""):
-        path = os.path.join(self.dir, rel)
+        path = os.path.join(self.dir, *rel.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(data)
@@ -117,42 +121,85 @@ class PlaylistTest(unittest.TestCase):
 
     def test_groups_in_disc_order(self):
         groups = core.m3u_groups([
-            "/out/Game (USA) (Disc 2).chd",
-            "/out/Game (USA) (Disc 10).chd",
-            "/out/Game (USA) (Disc 1).chd",
-            "/out/Single (USA).chd",
+            P("/out/Game (USA) (Disc 2).chd"),
+            P("/out/Game (USA) (Disc 10).chd"),
+            P("/out/Game (USA) (Disc 1).chd"),
+            P("/out/Single (USA).chd"),
         ])
-        self.assertEqual(groups, {"/out/Game (USA).m3u": [
-            "/out/Game (USA) (Disc 1).chd",
-            "/out/Game (USA) (Disc 2).chd",
-            "/out/Game (USA) (Disc 10).chd",
+        self.assertEqual(groups, {P("/out/Game (USA).m3u"): [
+            P("/out/Game (USA) (Disc 1).chd"),
+            P("/out/Game (USA) (Disc 2).chd"),
+            P("/out/Game (USA) (Disc 10).chd"),
         ]})
 
     def test_needs_two_discs_in_one_folder(self):
-        self.assertEqual(core.m3u_groups(["/out/Game (Disc 1).chd"]), {})
-        self.assertEqual(core.m3u_groups(["/a/Game (Disc 1).chd", "/b/Game (Disc 2).chd"]), {})
+        self.assertEqual(core.m3u_groups([P("/out/Game (Disc 1).chd")]), {})
+        self.assertEqual(core.m3u_groups([P("/a/Game (Disc 1).chd"), P("/b/Game (Disc 2).chd")]), {})
 
     def test_regions_stay_separate(self):
-        groups = core.m3u_groups(["/o/G (USA) (Disc 1).chd", "/o/G (USA) (Disc 2).chd",
-                                  "/o/G (Japan) (Disc 1).chd"])
-        self.assertEqual(list(groups), ["/o/G (USA).m3u"])
+        groups = core.m3u_groups([P("/o/G (USA) (Disc 1).chd"), P("/o/G (USA) (Disc 2).chd"),
+                                  P("/o/G (Japan) (Disc 1).chd")])
+        self.assertEqual(list(groups), [P("/o/G (USA).m3u")])
 
     def test_text_is_relative(self):
-        self.assertEqual(core.m3u_text("/o/G.m3u", ["/o/G (Disc 1).chd", "/o/G (Disc 2).chd"]),
+        self.assertEqual(core.m3u_text(P("/o/G.m3u"), [P("/o/G (Disc 1).chd"), P("/o/G (Disc 2).chd")]),
                          "G (Disc 1).chd\nG (Disc 2).chd\n")
 
     def test_per_disc_folders(self):
-        d1 = "/roms/MGS (USA) (Disc 1) (v1.0)/MGS (USA) (Disc 1) (v1.0).chd"
-        d2 = "/roms/MGS (USA) (Disc 2) (v1.0)/MGS (USA) (Disc 2) (v1.0).chd"
+        d1 = P("/roms/MGS (USA) (Disc 1) (v1.0)/MGS (USA) (Disc 1) (v1.0).chd")
+        d2 = P("/roms/MGS (USA) (Disc 2) (v1.0)/MGS (USA) (Disc 2) (v1.0).chd")
         groups = core.m3u_groups([d2, d1])
-        self.assertEqual(groups, {"/roms/MGS (USA) (v1.0).m3u": [d1, d2]})
-        self.assertEqual(core.m3u_text("/roms/MGS (USA) (v1.0).m3u", groups["/roms/MGS (USA) (v1.0).m3u"]),
+        self.assertEqual(groups, {P("/roms/MGS (USA) (v1.0).m3u"): [d1, d2]})
+        self.assertEqual(core.m3u_text(P("/roms/MGS (USA) (v1.0).m3u"), groups[P("/roms/MGS (USA) (v1.0).m3u")]),
                          "MGS (USA) (Disc 1) (v1.0)/MGS (USA) (Disc 1) (v1.0).chd\n"
                          "MGS (USA) (Disc 2) (v1.0)/MGS (USA) (Disc 2) (v1.0).chd\n")
 
     def test_unrelated_folders_not_grouped(self):
         # Folders that aren't named after their disc don't count as per-disc folders.
-        self.assertEqual(core.m3u_groups(["/roms/a/G (Disc 1).chd", "/roms/b/G (Disc 2).chd"]), {})
+        self.assertEqual(core.m3u_groups([P("/roms/a/G (Disc 1).chd"), P("/roms/b/G (Disc 2).chd")]), {})
+
+
+class ChdmanLookupTest(unittest.TestCase):
+    def tearDown(self):
+        core.set_chosen_chdman(None)
+
+    def test_chosen_chdman_comes_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "chdman.exe" if core.IS_WINDOWS else "chdman")
+            with open(exe, "w") as f:
+                f.write("")
+            os.chmod(exe, 0o755)
+            core.set_chosen_chdman(exe)
+            self.assertEqual(core.find_chdman(), exe)
+
+    def test_missing_chosen_chdman_is_ignored(self):
+        core.set_chosen_chdman("/nonexistent/chdman")
+        self.assertNotEqual(core.find_chdman(), "/nonexistent/chdman")
+
+
+class WindowsTest(unittest.TestCase):
+    """The Windows branches, checked on any platform."""
+    def windows(self):
+        return mock.patch.multiple(core, IS_MAC=False, IS_LINUX=False, IS_WINDOWS=True)
+
+    def test_install_instructions(self):
+        with self.windows():
+            command, note = core.install_instructions()
+        self.assertEqual(command, "winget install MAMEdev.MAME")
+        self.assertIn("Locate chdman", note)
+
+    def test_settings_in_appdata(self):
+        with self.windows(), mock.patch.dict(os.environ, {"APPDATA": "/appdata"}):
+            self.assertEqual(core.settings_path(),
+                             os.path.join("/appdata", "CHDMAN", "settings.json"))
+
+    def test_mame_folders_searched(self):
+        env = {"ProgramFiles": "/pf", "LOCALAPPDATA": "/local"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            dirs = core._windows_dirs()
+        self.assertIn("C:\\MAME", dirs)
+        self.assertIn(os.path.join("/pf", "MAME"), dirs)
+        self.assertIn(os.path.join("/local", "Programs", "MAME"), dirs)
 
 
 class DistroTest(unittest.TestCase):

@@ -4,11 +4,14 @@
 A Qt (PySide6) app: native controls on macOS, and the desktop's own style on
 Linux (GNOME, KDE and the rest). The platform-independent logic lives in
 chdman_core.py."""
+import getpass
+import json
 import os
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 
 from PySide6.QtCore import (QAbstractTableModel, QByteArray, QEvent, QFileInfo,
@@ -18,6 +21,7 @@ from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QFon
                            QFontDatabase, QGuiApplication, QIcon, QKeySequence,
                            QPainter, QPalette, QPen, QPixmap, QTextCharFormat,
                            QTextCursor)
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QComboBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFileIconProvider, QFormLayout,
@@ -29,12 +33,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QTableView, QToolBar, QVBoxLayout, QWidget)
 
 import chdman_core as core
-from chdman_core import IS_LINUX, IS_MAC, VERSION
+from chdman_core import IS_LINUX, IS_MAC, IS_WINDOWS, VERSION
 
 APP_ID = "io.github.omarhoblos.chdman"
 REPO_URL = "https://github.com/omarhoblos/CHDMAN-GUI"
 DOCS_URL = "https://docs.mamedev.org/tools/chdman.html"
-FILE_MANAGER = "Finder" if IS_MAC else "File Manager"
+FILE_MANAGER = "Finder" if IS_MAC else "File Explorer" if IS_WINDOWS else "File Manager"
 
 
 # ── Look ──────────────────────────────────────────────────────────────────────
@@ -108,6 +112,9 @@ def play_sound(success):
             path = f"/System/Library/Sounds/{name}.aiff"
             if os.path.exists(path):
                 subprocess.Popen(["afplay", path])
+        elif IS_WINDOWS:
+            import winsound
+            winsound.MessageBeep(winsound.MB_OK if success else winsound.MB_ICONHAND)
         elif IS_LINUX and shutil.which("canberra-gtk-play"):
             subprocess.Popen(["canberra-gtk-play", "-i",
                               "complete" if success else "dialog-error"],
@@ -116,10 +123,28 @@ def play_sound(success):
         pass
 
 
+def remove_file(path, attempts=10):
+    """Delete path if it exists. Windows can keep a file locked for a moment
+    after the process writing it is killed, so retry briefly."""
+    for _ in range(attempts):
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.2)
+
+
 def reveal_in_file_manager(path):
     """Show path selected in Finder / the file manager."""
     if IS_MAC:
         subprocess.Popen(["open", "-R", path])
+        return
+    if IS_WINDOWS:
+        # explorer wants /select,"path" as it is, which list-style
+        # arguments would quote the wrong way.
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
         return
     if IS_LINUX and shutil.which("gdbus"):
         uri = QUrl.fromLocalFile(path).toString()
@@ -567,11 +592,8 @@ class Worker(QObject):
         finally:
             self._proc = None
             # Don't leave a half-written .chd behind after Stop.
-            if status == "cancelled" and created_output and os.path.exists(job.output):
-                try:
-                    os.remove(job.output)
-                except OSError:
-                    pass
+            if status == "cancelled" and created_output:
+                remove_file(job.output)
             self.finished.emit(job, status, note)
 
     def _chdman(self, args, phase):
@@ -583,7 +605,8 @@ class Worker(QObject):
         if self._cancelled():
             raise core.Cancelled
         proc = subprocess.Popen([chdman, *args], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                creationflags=core.NO_WINDOW)
         self._proc = proc
         if self._cancelled():
             proc.terminate()
@@ -645,6 +668,10 @@ class RequirementsDialog(QDialog):
         buttons = QDialogButtonBox()
         self._recheck = buttons.addButton("Check Again", QDialogButtonBox.ResetRole)
         self._recheck.clicked.connect(self._populate)
+        locate = buttons.addButton("Locate chdman…", QDialogButtonBox.ActionRole)
+        locate.setToolTip("Choose the chdman program yourself, if it's installed "
+                          "somewhere CHDMAN doesn't look")
+        locate.clicked.connect(self._locate)
         ok = buttons.addButton(QDialogButtonBox.Ok)
         ok.clicked.connect(self.accept)
         ok.setDefault(True)
@@ -713,8 +740,8 @@ class RequirementsDialog(QDialog):
                 copy = QPushButton("Copy")
                 copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(command))
                 row.addWidget(copy)
-                if IS_MAC:
-                    term = QPushButton("Open in Terminal")
+                if IS_MAC or IS_WINDOWS:
+                    term = QPushButton("Open in Terminal" if IS_MAC else "Run in PowerShell")
                     term.clicked.connect(lambda: self._open_terminal(command))
                     row.addWidget(term)
                 col.addLayout(row)
@@ -725,10 +752,42 @@ class RequirementsDialog(QDialog):
 
     @staticmethod
     def _open_terminal(command):
+        if IS_WINDOWS:
+            subprocess.Popen(["powershell", "-NoExit", "-Command", command],
+                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+            return
         escaped = command.replace("\\", "\\\\").replace('"', '\\"')
         script = (f'tell application "Terminal"\n activate\n'
                   f' do script "{escaped}"\nend tell')
         subprocess.Popen(["osascript", "-e", script])
+
+    def _locate(self):
+        """Let the user pick chdman, check it really is chdman, and remember
+        it for next time."""
+        found = core.find_chdman()
+        if found:
+            start = os.path.dirname(found)
+        elif IS_WINDOWS and os.path.isdir("C:\\MAME"):
+            start = "C:\\MAME"
+        else:
+            start = os.path.expanduser("~")
+        filters = "chdman (chdman.exe);;Programs (*.exe)" if IS_WINDOWS else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Locate chdman", start, filters)
+        if not path:
+            return
+        path = os.path.normpath(path)
+        if core.chdman_version(path) is None:
+            QMessageBox.warning(
+                self, "That isn't chdman",
+                f"{os.path.basename(path)} didn't answer like chdman does. Choose "
+                "the chdman program that comes with MAME.")
+            return
+        core.set_chosen_chdman(path)
+        window = self.parent()
+        if isinstance(window, MainWindow):
+            window.settings["chdman_path"] = path
+            core.save_settings(window.settings)
+        self._populate()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -740,6 +799,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("CHDMAN")
         self.settings = core.load_settings()
+        core.set_chosen_chdman(self.settings.get("chdman_path"))
         self.model = JobModel(self)
         self.model.disc_mode = self.settings.get("disc_mode", "auto")
         if self.model.disc_mode not in core.DISC_MODES:
@@ -814,7 +874,8 @@ class MainWindow(QMainWindow):
             "Check Requirements…", lambda: RequirementsDialog(self).exec())
         self.act_about = self._action("About CHDMAN", self._about)
         self.act_about.setMenuRole(QAction.AboutRole)
-        self.act_quit = self._action("Quit CHDMAN", self.close, QKeySequence.Quit)
+        self.act_quit = self._action("Exit" if IS_WINDOWS else "Quit CHDMAN", self.close,
+                                     QKeySequence("Alt+F4") if IS_WINDOWS else QKeySequence.Quit)
         self.act_quit.setMenuRole(QAction.QuitRole)
 
     def _build_menus(self):
@@ -1449,6 +1510,71 @@ class App(QApplication):
             self._early = []
 
 
+# ── Single instance (Windows and Linux) ───────────────────────────────────────
+# Explorer's "Open with" starts the app once per selected file, and a desktop
+# launcher can start a second copy. A new launch hands its files to the
+# window that's already open and exits. (macOS does this itself.)
+def _instance_name():
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = "user"
+    return f"{APP_ID}-{user}"
+
+
+def hand_off_to_running_instance(paths):
+    """Send paths to an already running CHDMAN. True if one took them."""
+    sock = QLocalSocket()
+    sock.connectToServer(_instance_name())
+    if not sock.waitForConnected(500):
+        return False
+    sock.write(json.dumps(paths).encode("utf-8"))
+    sock.flush()
+    sock.waitForBytesWritten(1000)
+    sock.disconnectFromServer()
+    return True
+
+
+def listen_for_other_instances(window):
+    """Accept files from later launches: queue them and bring the window
+    to the front."""
+    name = _instance_name()
+    server = QLocalServer(window)
+    if not server.listen(name):
+        QLocalServer.removeServer(name)   # left behind by a crash
+        if not server.listen(name):
+            return None
+
+    def on_connection():
+        sock = server.nextPendingConnection()
+        if sock is None:
+            return
+        data = bytearray()
+
+        def read():
+            data.extend(bytes(sock.readAll()))
+
+        def done():
+            read()
+            try:
+                paths = json.loads(data.decode("utf-8")) if data else []
+            except ValueError:
+                paths = []
+            if paths:
+                window.add_paths([p for p in paths if isinstance(p, str)])
+            if window.isMinimized():
+                window.showNormal()
+            window.raise_()
+            window.activateWindow()
+            sock.deleteLater()
+
+        sock.readyRead.connect(read)
+        sock.disconnected.connect(done)
+
+    server.newConnection.connect(on_connection)
+    return server
+
+
 def main():
     QApplication.setApplicationName("CHDMAN")
     QApplication.setApplicationDisplayName("CHDMAN")
@@ -1456,16 +1582,21 @@ def main():
     QApplication.setOrganizationName("CHDMAN")
     QGuiApplication.setDesktopFileName(APP_ID)
     app = App(sys.argv)
+    # Files given on the command line (and by "Open with": Linux's %F, or one
+    # file per launch on Windows)
+    paths = [os.path.abspath(a) for a in sys.argv[1:] if os.path.exists(a)]
+    if not IS_MAC and hand_off_to_running_instance(paths):
+        return 0
     app.setWindowIcon(QIcon(core.resource_path(os.path.join("assets", "icon.png"))))
     window = MainWindow()
     # Quitting from the Dock or at logout may skip the window's close event.
     app.aboutToQuit.connect(window.shutdown)
     window.show()
     app.set_window(window)
-    # Files given on the command line (and by Linux's "Open With", via %F)
-    paths = [a for a in sys.argv[1:] if os.path.exists(a)]
+    if not IS_MAC:
+        app.instance_server = listen_for_other_instances(window)
     if paths:
-        window.add_paths([os.path.abspath(p) for p in paths])
+        window.add_paths(paths)
     return app.exec()
 
 

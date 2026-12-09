@@ -13,6 +13,11 @@ VERSION = "3.0"
 
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
+IS_WINDOWS = sys.platform == "win32"
+
+# chdman is a console program: on Windows, starting it from the windowed app
+# would flash a console window for every run unless it's told not to.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 DISC_EXTENSIONS = (".cue", ".iso")
 
@@ -27,14 +32,43 @@ def resource_path(name):
 
 # ── Locating chdman ───────────────────────────────────────────────────────────
 # Apps launched from Finder or a desktop launcher get a minimal PATH that
-# leaves out Homebrew and ~/.local/bin, so look in the usual places too.
-EXTRA_BIN_DIRS = [
+# leaves out Homebrew and ~/.local/bin, so look in the usual places too. On
+# Windows, MAME (which includes chdman.exe) is unpacked into a folder of its
+# own and isn't added to PATH, so look in the usual MAME folders.
+def _windows_dirs():
+    env = os.environ.get
+    dirs = ["C:\\MAME"]
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+        if env(var):
+            dirs.append(os.path.join(env(var), "MAME"))
+    if env("LOCALAPPDATA"):
+        dirs.append(os.path.join(env("LOCALAPPDATA"), "Programs", "MAME"))
+    if env("ChocolateyInstall"):
+        dirs.append(os.path.join(env("ChocolateyInstall"), "bin"))
+    home = os.path.expanduser("~")
+    dirs += [os.path.join(home, "scoop", "shims"), os.path.join(home, "MAME")]
+    return dirs
+
+
+EXTRA_BIN_DIRS = _windows_dirs() if IS_WINDOWS else [
     "/opt/homebrew/bin",
     "/usr/local/bin",
     "/usr/bin",
     "/usr/games",  # some Debian-based setups put MAME tools here
     os.path.expanduser("~/.local/bin"),
 ]
+
+# A chdman the user picked with "Locate chdman…", used ahead of any other.
+_chosen_chdman = None
+
+
+def set_chosen_chdman(path):
+    global _chosen_chdman
+    _chosen_chdman = path or None
+
+
+def is_executable(path):
+    return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
 
 
 def _search_path():
@@ -48,7 +82,11 @@ def _search_path():
 
 
 def find_chdman():
-    """Absolute path to chdman, or None if it isn't installed."""
+    """Absolute path to chdman, or None if it isn't installed: the one the
+    user chose if it's still there, else the first found on PATH or in the
+    usual install folders."""
+    if is_executable(_chosen_chdman):
+        return _chosen_chdman
     return shutil.which("chdman", path=_search_path())
 
 
@@ -61,7 +99,8 @@ def find_homebrew():
 def chdman_version(path):
     """The version chdman reports in its banner, e.g. "0.289", or None."""
     try:
-        out = subprocess.run([path], capture_output=True, text=True, timeout=10)
+        out = subprocess.run([path], capture_output=True, text=True, timeout=10,
+                             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r"manager\s+(\d+\.\d+)", out.stdout + out.stderr)
@@ -117,6 +156,11 @@ def install_instructions():
             return LINUX_INSTALL[distro]
         return (None, "Install your distribution's MAME tools package "
                       "(usually called mame-tools), which provides chdman.")
+    if IS_WINDOWS:
+        return ("winget install MAMEdev.MAME",
+                "chdman.exe comes with MAME. Install it with this command, or "
+                "download MAME from mamedev.org and unpack it, then click "
+                "Locate chdman… if CHDMAN doesn't find it on its own.")
     return (None, "Install MAME, which includes chdman.")
 
 
@@ -310,6 +354,9 @@ def iter_output(stream):
 def settings_path():
     if IS_MAC:
         base = os.path.expanduser("~/Library/Application Support/CHDMAN")
+    elif IS_WINDOWS:
+        base = os.path.join(os.environ.get("APPDATA")
+                            or os.path.expanduser("~\\AppData\\Roaming"), "CHDMAN")
     else:
         base = os.path.join(os.environ.get("XDG_CONFIG_HOME")
                             or os.path.expanduser("~/.config"), "chdman")

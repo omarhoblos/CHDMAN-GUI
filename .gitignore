@@ -7,3 +7,5 @@ dist/
 *.dmg
 .venv/
 *.tar.gz
+*.zip
+*-setup.exe
