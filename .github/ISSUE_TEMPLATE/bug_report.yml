@@ -20,7 +20,7 @@ body:
     id: os
     attributes:
       label: Operating system
-      placeholder: e.g. macOS 15.2 on Apple silicon (M2), Ubuntu 24.04, Fedora 42 (KDE, Wayland)
+      placeholder: e.g. macOS 15.2 on Apple silicon (M2), Windows 11 x64, Ubuntu 24.04, Fedora 42 (KDE, Wayland)
     validations:
       required: true
   - type: dropdown
@@ -30,7 +30,9 @@ body:
       options:
         - Downloaded DMG (macOS)
         - Downloaded Linux build (install.sh)
-        - Built with build_app.sh or build_linux.sh
+        - Downloaded Windows installer
+        - Downloaded Windows zip (portable)
+        - Built with build_app.sh, build_linux.sh or build_windows.ps1
         - From source (python3 chdman_tool.py)
     validations:
       required: true

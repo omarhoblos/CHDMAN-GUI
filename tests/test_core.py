@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -153,6 +154,49 @@ class PlaylistTest(unittest.TestCase):
     def test_unrelated_folders_not_grouped(self):
         # Folders that aren't named after their disc don't count as per-disc folders.
         self.assertEqual(core.m3u_groups(["/roms/a/G (Disc 1).chd", "/roms/b/G (Disc 2).chd"]), {})
+
+
+class ChdmanLookupTest(unittest.TestCase):
+    def tearDown(self):
+        core.set_chosen_chdman(None)
+
+    def test_chosen_chdman_comes_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "chdman.exe" if core.IS_WINDOWS else "chdman")
+            with open(exe, "w") as f:
+                f.write("")
+            os.chmod(exe, 0o755)
+            core.set_chosen_chdman(exe)
+            self.assertEqual(core.find_chdman(), exe)
+
+    def test_missing_chosen_chdman_is_ignored(self):
+        core.set_chosen_chdman("/nonexistent/chdman")
+        self.assertNotEqual(core.find_chdman(), "/nonexistent/chdman")
+
+
+class WindowsTest(unittest.TestCase):
+    """The Windows branches, checked on any platform."""
+    def windows(self):
+        return mock.patch.multiple(core, IS_MAC=False, IS_LINUX=False, IS_WINDOWS=True)
+
+    def test_install_instructions(self):
+        with self.windows():
+            command, note = core.install_instructions()
+        self.assertEqual(command, "winget install MAMEdev.MAME")
+        self.assertIn("Locate chdman", note)
+
+    def test_settings_in_appdata(self):
+        with self.windows(), mock.patch.dict(os.environ, {"APPDATA": "/appdata"}):
+            self.assertEqual(core.settings_path(),
+                             os.path.join("/appdata", "CHDMAN", "settings.json"))
+
+    def test_mame_folders_searched(self):
+        env = {"ProgramFiles": "/pf", "LOCALAPPDATA": "/local"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            dirs = core._windows_dirs()
+        self.assertIn("C:\\MAME", dirs)
+        self.assertIn(os.path.join("/pf", "MAME"), dirs)
+        self.assertIn(os.path.join("/local", "Programs", "MAME"), dirs)
 
 
 class DistroTest(unittest.TestCase):
