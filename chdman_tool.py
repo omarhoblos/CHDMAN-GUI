@@ -228,10 +228,17 @@ class PrereqDialog(tk.Toplevel):
 class GradientPanel(tk.Canvas):
     """PS1-style panel with gradient background and double border."""
 
-    def __init__(self, parent, height=None, pad=10, **kw):
+    def __init__(self, parent, height=None, pad=10, fill=False, **kw):
+        # Give the canvas its intended height up front; otherwise it requests
+        # Tk's default canvas height until first drawn, inflating the window.
+        if height:
+            kw.setdefault("height", height)
         super().__init__(parent, bd=0, highlightthickness=0, bg=BG, **kw)
         self._pad = pad
         self._fixed_h = height
+        # fill=True: the panel's height comes from its parent's layout and the
+        # content is stretched/shrunk to match, instead of sizing to content.
+        self._fill = fill
         self._content = tk.Frame(self, bg=PANEL_BOT)
         # inner content sits on top of the canvas
         self._content_win = self.create_window(pad + 4, pad + 4, anchor="nw",
@@ -247,9 +254,12 @@ class GradientPanel(tk.Canvas):
         # resize canvas to fit content + padding + border
         w = e.width + (self._pad + 4) * 2
         h = e.height + (self._pad + 4) * 2
-        if self._fixed_h:
-            h = max(h, self._fixed_h)
-        self.config(width=w, height=h)
+        if self._fill:
+            self.config(width=w)
+        else:
+            if self._fixed_h:
+                h = max(h, self._fixed_h)
+            self.config(width=w, height=h)
         self._redraw(None)
 
     def _redraw(self, e):
@@ -292,6 +302,8 @@ class GradientPanel(tk.Canvas):
 
         # Reposition content on top of gradient
         self.itemconfig(self._content_win, width=max(1, w - (p+4)*2))
+        if self._fill:
+            self.itemconfig(self._content_win, height=max(1, h - (p+4)*2))
         self.tag_lower("bg")
 
 
@@ -539,12 +551,15 @@ class RetroBtn(tk.Frame):
 
 BaseClass = TkinterDnD.Tk if HAS_DND else tk.Tk
 
+LOG_PANEL_H     = 200   # console panel's preferred height
+LOG_PANEL_MIN_H = 80    # smallest it shrinks to on short screens
+
 class App(BaseClass):
     def __init__(self):
         super().__init__()
         self.title("CHDMAN")
         self.configure(bg=BG)
-        self.resizable(True, False)
+        self.resizable(True, True)
 
         self.jobs       = []
         self.out_folder = tk.StringVar()
@@ -568,8 +583,20 @@ class App(BaseClass):
         start_music()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(300, self._run_prereq_check)
+        self._fit_to_screen()
+
+    def _fit_to_screen(self):
+        # The full layout can be taller than the usable screen height (e.g. on
+        # a 14" MacBook). A minsize above the screen's max window height makes
+        # Tk on macOS collapse the window, so clamp both to what fits; the
+        # console panel absorbs the difference.
         self.update_idletasks()
-        self.minsize(720, self.winfo_reqheight())
+        max_h = self.maxsize()[1]
+        req_w, req_h = max(720, self.winfo_reqwidth()), self.winfo_reqheight()
+        shrinkable = LOG_PANEL_H - LOG_PANEL_MIN_H
+        h = min(req_h, max_h)
+        self.minsize(720, min(req_h - shrinkable, max_h))
+        self.geometry(f"{req_w}x{h}")
 
     # ── Header ────────────────────────────────────────────────────────────────
     def _build_header(self):
@@ -754,8 +781,8 @@ class App(BaseClass):
         GlowLabel(wrap, "[ CONSOLE OUTPUT ]", font=FONT_UI, fg=CYAN).pack(
             fill="x", pady=(0, 8))
 
-        log_panel = GradientPanel(wrap, height=200)
-        log_panel.pack(fill="x")
+        log_panel = GradientPanel(wrap, height=LOG_PANEL_H, fill=True)
+        log_panel.pack(fill="both", expand=True)
 
         self.log = tk.Text(log_panel.content, height=10, width=72,
                            bg="#050318", fg="#9999DD",
@@ -773,7 +800,10 @@ class App(BaseClass):
     # ── HUD bar ───────────────────────────────────────────────────────────────
     def _build_hud(self):
         hud = tk.Canvas(self, height=28, bg=BG_DEEP, bd=0, highlightthickness=0)
-        hud.pack(fill="x", side="bottom")
+        # Pack ahead of everything else: when the window is shorter than the
+        # layout, pack squeezes the last-packed widgets first, so this keeps
+        # the status bar intact and lets the console shrink instead.
+        hud.pack(fill="x", side="bottom", before=self._banner_canvas)
         self._hud = hud
 
         # Top line
