@@ -32,7 +32,7 @@ import chdman_core as core
 from chdman_core import IS_LINUX, IS_MAC, VERSION
 
 APP_ID = "io.github.omarhoblos.chdman"
-REPO_URL = "https://github.com/omarhoblos/CHDMAN-Mac"
+REPO_URL = "https://github.com/omarhoblos/CHDMAN-GUI"
 DOCS_URL = "https://docs.mamedev.org/tools/chdman.html"
 FILE_MANAGER = "Finder" if IS_MAC else "File Manager"
 

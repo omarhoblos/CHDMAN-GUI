@@ -12,7 +12,7 @@ It's built with Qt, so it uses native controls on macOS (with Dark Mode) and the
 
 ### macOS
 
-👉 **[Download latest release (DMG)](https://github.com/omarhoblos/CHDMAN-Mac/releases/latest)**
+👉 **[Download latest release (DMG)](https://github.com/omarhoblos/CHDMAN-GUI/releases/latest)**
 
 Open the `.dmg` and drag **CHDMAN.app** into your Applications folder. Python and Qt are bundled inside the app. Requires an Apple silicon Mac on macOS 14 Sonoma or later.
 
@@ -33,7 +33,7 @@ Install chdman from your distribution, which packages it as `mame-tools`:
 | Fedora | `sudo dnf install mame-tools` |
 | Arch (and Manjaro, EndeavourOS…) | `sudo pacman -S mame-tools` |
 
-Then download the Linux build from the [latest release](https://github.com/omarhoblos/CHDMAN-Mac/releases/latest): `CHDMAN-<version>-linux-x86_64.tar.gz` for most PCs (Ubuntu 22.04+, Fedora 35+, Arch), or `-linux-aarch64` for ARM machines (Ubuntu 24.04+, Fedora 40+, Arch). Unpack it and run its installer:
+Then download the Linux build from the [latest release](https://github.com/omarhoblos/CHDMAN-GUI/releases/latest): `CHDMAN-<version>-linux-x86_64.tar.gz` for most PCs (Ubuntu 22.04+, Fedora 35+, Arch), or `-linux-aarch64` for ARM machines (Ubuntu 24.04+, Fedora 40+, Arch). Unpack it and run its installer:
 ```bash
 tar xzf CHDMAN-3.0-linux-x86_64.tar.gz
 CHDMAN-3.0-linux-x86_64/install.sh
@@ -81,8 +81,8 @@ Output is always `.chd` (Compressed Hunks of Data), a lossless compressed format
 Needs Python 3.10 or later and chdman (see above).
 
 ```bash
-git clone https://github.com/omarhoblos/CHDMAN-Mac.git
-cd CHDMAN-Mac
+git clone https://github.com/omarhoblos/CHDMAN-GUI.git
+cd CHDMAN-GUI
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python chdman_tool.py
@@ -113,7 +113,7 @@ Releases don't need this: the **Linux release** GitHub Actions workflow builds t
 ## Project structure
 
 ```
-CHDMAN-Mac/
+CHDMAN-GUI/
 ├── chdman_tool.py           # The app's window and UI (Qt / PySide6)
 ├── chdman_core.py           # chdman, checksum, settings and platform logic (no UI)
 ├── tests/                   # Unit tests for chdman_core
@@ -133,7 +133,7 @@ CHDMAN-Mac/
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. Open an [issue](https://github.com/omarhoblos/CHDMAN-Mac/issues) or see [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up, test and submit a change.
+Bug reports, ideas and pull requests are welcome. Open an [issue](https://github.com/omarhoblos/CHDMAN-GUI/issues) or see [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up, test and submit a change.
 
 ---
 
