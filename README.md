@@ -35,8 +35,8 @@ Install chdman from your distribution, which packages it as `mame-tools`:
 
 Then download the Linux build from the [latest release](https://github.com/omarhoblos/CHDMAN-GUI/releases/latest): `CHDMAN-<version>-linux-x86_64.tar.gz` for most PCs (Ubuntu 22.04+, Fedora 35+, Arch), or `-linux-aarch64` for ARM machines (Ubuntu 24.04+, Fedora 40+, Arch). Unpack it and run its installer:
 ```bash
-tar xzf CHDMAN-3.0-linux-x86_64.tar.gz
-CHDMAN-3.0-linux-x86_64/install.sh
+tar xzf CHDMAN-3.1-linux-x86_64.tar.gz
+CHDMAN-3.1-linux-x86_64/install.sh
 ```
 This installs it for your user only, with no root needed. It adds CHDMAN to your applications menu and puts `chdman-gui` on your PATH. Run `install.sh --uninstall` to remove it. Or [run it from source](#run-from-source).
 
