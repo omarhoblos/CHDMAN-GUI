@@ -1,0 +1,42 @@
+# Submits each new release to winget (Windows Package Manager), so
+# "winget install OmarHoblos.CHDMAN" gets the latest version.
+#
+# Runs when a release is published (not while it's a draft, since winget
+# downloads the installers from the public release). It opens a pull request
+# at microsoft/winget-pkgs from the winget-pkgs fork on this account, with the
+# new version's installer URLs and hashes; Microsoft's checks and moderators
+# take it from there.
+#
+# Needs a repository secret WINGET_TOKEN: a classic personal access token
+# with the public_repo and workflow scopes (fine-grained tokens aren't
+# supported). It only works once a version of the package is already in
+# winget, since it builds each new listing from the previous one.
+name: Publish to winget
+
+on:
+  release:
+    types: [released]
+  # Re-run for an existing release tag, e.g. if a submission failed.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to submit, e.g. v3.2
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  winget:
+    runs-on: ubuntu-latest
+    steps:
+      # Pinned to a commit: the token can push to this account's public
+      # repos, so don't pick up unreviewed changes to the action.
+      - uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
+        with:
+          identifier: OmarHoblos.CHDMAN
+          release-tag: ${{ inputs.tag || github.event.release.tag_name }}
+          # Only the installers; the portable zips aren't listed.
+          installers-regex: '-setup\.exe$'
+          release-notes-url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag || github.event.release.tag_name }}
+          token: ${{ secrets.WINGET_TOKEN }}

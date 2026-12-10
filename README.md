@@ -129,6 +129,8 @@ This builds `CHDMAN-<version>-windows-<arch>.zip` and, if [Inno Setup 6](https:/
 
 It installs and starts each package as a check. When a `vX.Y` tag is pushed, it attaches them to that release; the tag must match `VERSION` in `chdman_core.py`. If the release doesn't exist yet, it creates a draft one for you to add the macOS DMG to before publishing. It also runs on pull requests that change the app or packaging.
 
+When the release is published, the **Publish to winget** workflow opens a pull request at [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) with the new version's installers, so `winget install OmarHoblos.CHDMAN` picks it up once Microsoft merges it. It needs a `WINGET_TOKEN` repository secret: a classic personal access token with the `public_repo` and `workflow` scopes. To resubmit a release, run the workflow from the Actions tab with its tag.
+
 ---
 
 ## Project structure
