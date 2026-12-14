@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
 from PySide6.QtCore import (QAbstractTableModel, QByteArray, QEvent, QFileInfo,
                             QModelIndex, QObject, QPoint, QRect, QSize, Qt,
@@ -29,8 +30,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton,
                                QSizePolicy, QSplitter, QStyle,
-                               QStyledItemDelegate,
-                               QTableView, QToolBar, QVBoxLayout, QWidget)
+                               QStyledItemDelegate, QTableView,
+                               QTableWidget, QTableWidgetItem, QToolBar,
+                               QVBoxLayout, QWidget)
 
 import chdman_core as core
 from chdman_core import IS_LINUX, IS_MAC, IS_WINDOWS, VERSION
@@ -179,6 +181,7 @@ class Job:
     note: str = ""
     in_run: bool = False
     mode: str = ""            # "cd" / "dvd" set for this disc; "" follows Disc type
+    started: float = 0.0      # time.monotonic() when its conversion started
 
     @property
     def is_iso(self):
@@ -794,6 +797,176 @@ class RequirementsDialog(QDialog):
 #  MAIN WINDOW
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# ═══════════════════════════════════════════════════════════════════════════════
+#  RUN REPORT
+# ═══════════════════════════════════════════════════════════════════════════════
+
+TEXT = object()   # ReportDialog cell sort key: the cell's own text
+
+
+class SortItem(QTableWidgetItem):
+    """A cell that sorts by the key kept in UserRole, so "2.10 GB" sorts
+    after "734 MB". Cells with no key ("—") sort first."""
+    def __lt__(self, other):
+        a, b = self.data(Qt.UserRole), other.data(Qt.UserRole)
+        if a is None or b is None:
+            return (a is None) and (b is not None)
+        return a < b
+
+
+class ReportDialog(QDialog):
+    """Sizes and outcome of every disc in a run, with totals, and the same
+    report as text or CSV to copy or save."""
+    COLUMNS = ("Input", "Output", "Source Size", "CHD Size", "Ratio", "Saved",
+               "Time", "Status")
+
+    def __init__(self, report, parent=None):
+        super().__init__(parent)
+        self.report = report
+        rows = report["rows"]
+        self.setWindowTitle("Run Report")
+        self.setSizeGripEnabled(True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 12)
+
+        totals = core.report_totals(rows)
+        headline = QLabel(core.report_counts(totals))
+        font = headline.font()
+        font.setPointSizeF(font.pointSizeF() * 1.25)
+        font.setBold(True)
+        headline.setFont(font)
+        layout.addWidget(headline)
+
+        details = []
+        sizes = core.report_size_summary(totals)
+        if sizes:
+            details.append(sizes)
+        when = report["when"].strftime("%Y-%m-%d %H:%M")
+        took = f"Took {core.format_duration(report['elapsed'])}, started {when}"
+        if report["stopped"]:
+            took += ". Stopped before the queue finished"
+        details.append(took + ".")
+        if totals["existing"]:
+            details.append("Discs that were already converted aren't counted in the totals.")
+        sub = QLabel("\n".join(details))
+        sub.setStyleSheet("color: palette(placeholder-text);")
+        sub.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(sub)
+
+        table = QTableWidget(len(rows), len(self.COLUMNS))
+        table.setHorizontalHeaderLabels(self.COLUMNS)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.verticalHeader().hide()
+        right = Qt.AlignRight | Qt.AlignVCenter
+        for i, r in enumerate(rows):
+            def cell(col, text, sort=TEXT, tip=None, align=None, color=None):
+                item = SortItem(text)
+                item.setData(Qt.UserRole, text.lower() if sort is TEXT else sort)
+                if tip:
+                    item.setToolTip(tip)
+                if align:
+                    item.setTextAlignment(align)
+                if color is not None:
+                    item.setForeground(color)
+                table.setItem(i, col, item)
+
+            def size_cell(col, n):
+                if n is None:
+                    cell(col, "—", None, align=right)
+                else:
+                    cell(col, core.format_size(n), n, f"{n:,} bytes", right)
+
+            files = f"\n{r.source_files} files" if r.source_files > 1 else ""
+            missing = (f"\n{r.missing_files} missing, so the sizes aren't compared"
+                       if r.missing_files else "")
+            cell(0, os.path.basename(r.source), tip=r.source + files + missing)
+            cell(1, os.path.basename(r.output) if r.output else "—", tip=r.output or None)
+            size_cell(2, r.source_size)
+            size_cell(3, r.chd_size)
+            if r.ratio is None:
+                cell(4, "—", None, align=right)
+                cell(5, "—", None, align=right)
+            else:
+                cell(4, core.format_percent(r.ratio), r.ratio,
+                     "CHD size as a percentage of the source size", right)
+                cell(5, core.format_size(r.saved), r.saved, f"{r.saved:,} bytes", right,
+                     system_color("red") if r.saved < 0 else None)
+            if r.seconds is not None and r.status == "done":
+                cell(6, core.format_duration(r.seconds), r.seconds, align=right)
+            else:
+                cell(6, "—", None, align=right)
+            status = core.REPORT_STATUS.get(r.status, r.status)
+            cell(7, status, tip=r.note or None,
+                 color=system_color("red") if r.status == "failed" else None)
+            # Double-click shows the .chd if there is one, else the source.
+            table.item(i, 0).setData(Qt.UserRole + 1,
+                                     r.output if r.chd_size is not None else r.source)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        table.resizeColumnsToContents()
+        for col in (0, 1):
+            table.setColumnWidth(col, min(table.columnWidth(col), 280))
+        header.setStretchLastSection(True)
+        # No sort column yet, so rows stay in queue order until a header is clicked.
+        header.setSortIndicator(-1, Qt.AscendingOrder)
+        table.setSortingEnabled(True)
+        table.doubleClicked.connect(
+            lambda index: reveal_in_file_manager(
+                table.item(index.row(), 0).data(Qt.UserRole + 1)))
+        table.setToolTip(f"Double-click a disc to show its file in {FILE_MANAGER}")
+        self.table = table
+        layout.addWidget(table, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        copy = buttons.addButton("Copy", QDialogButtonBox.ActionRole)
+        copy.setToolTip("Copy the report as text")
+        copy.clicked.connect(self._copy)
+        save = buttons.addButton("Save…", QDialogButtonBox.ActionRole)
+        save.setToolTip("Save the report as a text or CSV file")
+        save.clicked.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        width = sum(table.columnWidth(c) for c in range(len(self.COLUMNS))) + 60
+        self.resize(max(640, min(width, 1100)), min(520, 220 + 30 * len(rows)))
+
+    def _text(self):
+        r = self.report
+        return core.report_text(r["rows"], r["when"].strftime("%Y-%m-%d %H:%M"),
+                                r["elapsed"], r["stopped"])
+
+    def _copy(self):
+        QGuiApplication.clipboard().setText(self._text())
+
+    def _save(self):
+        window = self.parent()
+        folder = (window.settings.get("last_report_dir") if window else None) \
+            or os.path.expanduser("~")
+        name = f"CHDMAN report {self.report['when'].strftime('%Y-%m-%d %H-%M')}.txt"
+        csv_filter, txt_filter = "CSV (*.csv)", "Text (*.txt)"
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Save Report", os.path.join(folder, name),
+            f"{txt_filter};;{csv_filter}")
+        if not path:
+            return
+        as_csv = chosen == csv_filter or path.lower().endswith(".csv")
+        if as_csv and not path.lower().endswith(".csv"):
+            path = os.path.splitext(path)[0] + ".csv"
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(core.report_csv(self.report["rows"]) if as_csv else self._text())
+        except OSError as e:
+            QMessageBox.warning(self, "Couldn't save the report",
+                                f"{os.path.basename(path)}: {e.strerror}")
+            return
+        if window:
+            window.settings["last_report_dir"] = os.path.dirname(path)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -809,6 +982,11 @@ class MainWindow(QMainWindow):
         self.worker = None
         self._stopping = False
         self._shut_down = False
+        self._run_rows = []
+        self._run_started = 0.0
+        self._run_when = None
+        self.last_report = None
+        self._report_dialog = None
 
         self._build_actions()
         self._build_menus()
@@ -866,6 +1044,9 @@ class MainWindow(QMainWindow):
             "Stop", self._stop, QKeySequence("Ctrl+."),
             themed_icon("stop.fill", "media-playback-stop", "process-stop"),
             "Stop after cancelling the current file")
+        self.act_report = self._action(
+            "Show Run Report", self._show_report, QKeySequence("Ctrl+Shift+R"), None,
+            "Show the sizes and results of the last run")
         self.act_log = self._action(
             "Show Log", self._toggle_log, QKeySequence("Ctrl+L"),
             themed_icon("text.alignleft", "utilities-terminal", "text-x-generic"),
@@ -894,6 +1075,8 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&Queue")
         m.addActions([self.act_convert, self.act_stop])
+        m.addSeparator()
+        m.addAction(self.act_report)
 
         m = mb.addMenu("&View")
         m.addAction(self.act_log)
@@ -988,6 +1171,13 @@ class MainWindow(QMainWindow):
             "so emulators such as RetroArch can swap discs")
         self.m3u_check.setChecked(bool(self.settings.get("make_m3u")))
         checks.addWidget(self.m3u_check)
+        self.report_check = QCheckBox("Show a report when the run finishes")
+        self.report_check.setToolTip(
+            "List every disc's input and output files, source and CHD sizes, "
+            "compression ratio and space saved once the queue finishes. "
+            "Queue ▸ Show Run Report opens the last one at any time")
+        self.report_check.setChecked(bool(self.settings.get("show_report")))
+        checks.addWidget(self.report_check)
         form.addRow("Options:", checks)
         self._mode_changed()
 
@@ -1064,6 +1254,7 @@ class MainWindow(QMainWindow):
         s["hash_source"] = self.hash_check.isChecked()
         s["verify_chd"] = self.verify_check.isChecked()
         s["make_m3u"] = self.m3u_check.isChecked()
+        s["show_report"] = self.report_check.isChecked()
         s["output_folder"] = self.out_folder
         s["use_output_folder"] = self.use_out_folder
         core.save_settings(s)
@@ -1242,6 +1433,9 @@ class MainWindow(QMainWindow):
         for job in self.model.jobs:
             job.in_run = job.status == "pending"
         self._stopping = False
+        self._run_rows = []
+        self._run_started = time.monotonic()
+        self._run_when = datetime.now()
         self.log.clear()
         self.overall.setValue(0)
         self.overall.show()
@@ -1267,6 +1461,7 @@ class MainWindow(QMainWindow):
         job.output = core.output_path(
             job.path, self.out_folder if self.use_out_folder else None)
         job.phase, job.percent, job.fraction, job.note = "", 0.0, 0.0, ""
+        job.started = time.monotonic()
         self.model.job_changed(job)
 
         if not self.log.document().isEmpty():
@@ -1293,6 +1488,10 @@ class MainWindow(QMainWindow):
             job.status, job.note = status, note
             job.phase, job.percent, job.fraction = "", 100.0, 1.0
             self.model.job_changed(job)
+            existing = status == "done" and note == "Already converted"
+            self._run_rows.append(core.report_row(
+                job.path, job.output, "existing" if existing else status, note,
+                time.monotonic() - job.started))
         if status == "failed":
             self.act_log.setChecked(True)   # shows the log
         self._update_overall()
@@ -1308,6 +1507,13 @@ class MainWindow(QMainWindow):
         self.overall.hide()
         stopped = self._stopping
         self._stopping = False
+        new_report = bool(self._run_rows)
+        if new_report:
+            self.last_report = {"rows": self._run_rows, "when": self._run_when,
+                                "elapsed": time.monotonic() - self._run_started,
+                                "stopped": stopped}
+            self._run_rows = []
+            self._log_summary()
         self._update_state()
 
         if stopped:
@@ -1322,6 +1528,31 @@ class MainWindow(QMainWindow):
         if not stopped and (done or failed):
             play_sound(failed == 0)
             QApplication.alert(self)
+        if new_report and self.report_check.isChecked():
+            self._show_report()
+
+    def _log_summary(self):
+        totals = core.report_totals(self.last_report["rows"])
+        self._log("\nSummary\n", "header")
+        self._log(core.report_counts(totals) + "\n", "")
+        sizes = core.report_size_summary(totals)
+        if sizes:
+            self._log(sizes + "\n", "")
+
+    def _show_report(self):
+        if self.last_report is None:
+            return
+        if self._report_dialog is not None:
+            try:
+                self._report_dialog.close()
+            except RuntimeError:
+                pass   # already closed and deleted
+        dialog = ReportDialog(self.last_report, self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        self._report_dialog = dialog
 
     def _write_playlists(self):
         """Write an .m3u for each multi-disc game in this run whose discs
@@ -1410,8 +1641,9 @@ class MainWindow(QMainWindow):
         self.act_clear.setEnabled(done + failed > 0)
         self.act_retry.setEnabled(failed > 0)
         for w in (self.out_combo, self.mode_combo, self.hash_check, self.verify_check,
-                  self.m3u_check):
+                  self.m3u_check, self.report_check):
             w.setEnabled(not running)
+        self.act_report.setEnabled(self.last_report is not None)
 
         if not jobs:
             text = "No files in the queue"

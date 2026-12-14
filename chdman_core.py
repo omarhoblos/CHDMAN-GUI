@@ -1,6 +1,8 @@
 """Platform and chdman logic for CHDMAN, kept free of any UI code so it can
 be tested on its own and shared by every platform the app runs on."""
+import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -8,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import zlib
+from dataclasses import dataclass
 
 VERSION = "3.1"
 
@@ -319,6 +322,199 @@ def hash_file(path, on_bytes=None, cancelled=None):
                 on_bytes(len(chunk))
     return {"size": size, "crc32": f"{crc:08x}",
             "md5": md5.hexdigest(), "sha1": sha1.hexdigest()}
+
+
+# ── Run report ────────────────────────────────────────────────────────────────
+def disc_size(path):
+    """(total bytes, missing files) for the files that make up a disc image:
+    each track a .cue references plus the .cue itself, or just the .iso."""
+    total, missing = 0, []
+    for f in source_files(path):
+        try:
+            total += os.path.getsize(f)
+        except OSError:
+            missing.append(f)
+    return total, missing
+
+
+def format_size(n, binary=IS_WINDOWS):
+    """A size in the units the platform's file manager uses: 1024-based on
+    Windows, like Explorer, and 1000-based elsewhere, like Finder and
+    GNOME Files."""
+    sign = "-" if n < 0 else ""
+    n = abs(n)
+    base = 1024 if binary else 1000
+    if n < base:
+        return f"{sign}{n} byte{'s' if n != 1 else ''}"
+    for unit in ("KB", "MB", "GB", "TB"):
+        n /= base
+        if n < base or unit == "TB":
+            break
+    decimals = 2 if n < 10 else 1 if n < 100 else 0
+    return f"{sign}{n:.{decimals}f} {unit}"
+
+
+def format_duration(seconds):
+    """e.g. "45s", "3m 05s", "1h 02m"."""
+    s = int(round(seconds))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m {s % 60:02d}s"
+    return f"{s // 3600}h {s % 3600 // 60:02d}m"
+
+
+def format_percent(fraction):
+    return f"{fraction * 100:.1f}%"
+
+
+REPORT_STATUS = {"done": "Converted", "existing": "Already converted",
+                 "failed": "Failed"}
+
+
+@dataclass
+class ReportRow:
+    """One disc in a run report. status is "done" (converted in this run),
+    "existing" (its .chd was already there, so it was skipped) or
+    "failed"."""
+    source: str
+    output: str = ""
+    status: str = "done"
+    note: str = ""
+    source_size: int | None = None
+    source_files: int = 1
+    missing_files: int = 0
+    chd_size: int | None = None
+    seconds: float | None = None
+
+    @property
+    def ratio(self):
+        """CHD size as a fraction of the source size, or None."""
+        if self.chd_size is None or not self.source_size or self.missing_files:
+            return None
+        return self.chd_size / self.source_size
+
+    @property
+    def saved(self):
+        """Bytes saved by the CHD (negative if it's larger), or None."""
+        if self.ratio is None:
+            return None
+        return self.source_size - self.chd_size
+
+
+def report_row(source, output, status, note="", seconds=None):
+    """A ReportRow with the source and CHD sizes read from disk."""
+    size, missing = disc_size(source)
+    chd_size = None
+    if status in ("done", "existing"):
+        try:
+            chd_size = os.path.getsize(output)
+        except OSError:
+            pass
+    return ReportRow(source, output, status, note, size,
+                     len(source_files(source)), len(missing), chd_size, seconds)
+
+
+def report_totals(rows):
+    """Counts per status, and the sizes summed over the discs converted in
+    this run (discs that were already converted aren't counted)."""
+    counted = [r for r in rows if r.status == "done" and r.ratio is not None]
+    source = sum(r.source_size for r in counted)
+    chd = sum(r.chd_size for r in counted)
+    return {
+        "done": sum(r.status == "done" for r in rows),
+        "existing": sum(r.status == "existing" for r in rows),
+        "failed": sum(r.status == "failed" for r in rows),
+        "counted": len(counted),
+        "source_size": source,
+        "chd_size": chd,
+        "saved": source - chd,
+        "ratio": chd / source if source else None,
+    }
+
+
+def _plural(n, word):
+    return f"{n} {word}{'s' if n != 1 else ''}"
+
+
+def report_counts(totals):
+    """e.g. "3 converted, 1 already converted, 1 failed"."""
+    parts = [f"{totals['done']} converted"]
+    if totals["existing"]:
+        parts.append(f"{totals['existing']} already converted")
+    if totals["failed"]:
+        parts.append(f"{totals['failed']} failed")
+    return ", ".join(parts)
+
+
+def report_size_summary(totals):
+    """e.g. "2.10 GB → 812 MB (38.6% of the original size), 1.29 GB saved",
+    or "" when nothing was converted."""
+    if not totals["counted"]:
+        return ""
+    saved = totals["saved"]
+    return (f"{format_size(totals['source_size'])} → {format_size(totals['chd_size'])} "
+            f"({format_percent(totals['ratio'])} of the original size), "
+            + (f"{format_size(saved)} saved" if saved >= 0
+               else f"{format_size(-saved)} larger"))
+
+
+def report_text(rows, when="", elapsed=None, stopped=False):
+    """The report as plain text, for copying or saving."""
+    totals = report_totals(rows)
+    title = f"CHDMAN {VERSION} run report" + (f", {when}" if when else "")
+    lines = [title, "=" * len(title), ""]
+    summary = report_counts(totals)
+    if elapsed is not None:
+        summary += f" in {format_duration(elapsed)}"
+    if stopped:
+        summary += " (stopped early)"
+    lines.append(summary)
+    sizes = report_size_summary(totals)
+    if sizes:
+        lines.append(f"Size: {sizes}")
+    for r in rows:
+        lines += ["", os.path.splitext(os.path.basename(r.source))[0]]
+        files = f"  ({_plural(r.source_files, 'file')})" if r.source_files > 1 else ""
+        lines.append(f"  in      {r.source}{files}")
+        if r.output:
+            lines.append(f"  out     {r.output}")
+        if r.ratio is not None:
+            saved = r.saved
+            lines.append(f"  size    {format_size(r.source_size)} → {format_size(r.chd_size)}"
+                         f"  ({format_percent(r.ratio)}, "
+                         + (f"{format_size(saved)} saved)" if saved >= 0
+                            else f"{format_size(-saved)} larger)"))
+        elif r.source_size is not None:
+            lines.append(f"  size    {format_size(r.source_size)}")
+        if r.missing_files:
+            lines.append(f"  note    {_plural(r.missing_files, 'source file')} missing")
+        if r.seconds is not None and r.status == "done":
+            lines.append(f"  time    {format_duration(r.seconds)}")
+        status = REPORT_STATUS.get(r.status, r.status)
+        if r.note and r.status == "failed":
+            status += f": {r.note}"
+        lines.append(f"  status  {status}")
+    return "\n".join(lines) + "\n"
+
+
+def report_csv(rows):
+    """The report as CSV, with exact byte counts for spreadsheets."""
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(["Status", "Source", "Output", "Source bytes", "CHD bytes",
+                "Ratio (%)", "Saved bytes", "Seconds", "Note"])
+    for r in rows:
+        w.writerow([
+            REPORT_STATUS.get(r.status, r.status), r.source, r.output,
+            "" if r.source_size is None else r.source_size,
+            "" if r.chd_size is None else r.chd_size,
+            "" if r.ratio is None else f"{r.ratio * 100:.2f}",
+            "" if r.saved is None else r.saved,
+            "" if r.seconds is None else f"{r.seconds:.1f}",
+            r.note,
+        ])
+    return out.getvalue()
 
 
 # ── chdman output ─────────────────────────────────────────────────────────────

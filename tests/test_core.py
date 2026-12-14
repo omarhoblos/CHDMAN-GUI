@@ -226,3 +226,87 @@ class DistroTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReportTest(unittest.TestCase):
+    def _write(self, path, size):
+        with open(path, "wb") as f:
+            f.write(b"\0" * size)
+
+    def test_format_size(self):
+        self.assertEqual(core.format_size(0, binary=False), "0 bytes")
+        self.assertEqual(core.format_size(1, binary=False), "1 byte")
+        self.assertEqual(core.format_size(999, binary=False), "999 bytes")
+        self.assertEqual(core.format_size(1500, binary=False), "1.50 KB")
+        self.assertEqual(core.format_size(734_003_200, binary=False), "734 MB")
+        self.assertEqual(core.format_size(2_100_000_000, binary=False), "2.10 GB")
+        self.assertEqual(core.format_size(1536, binary=True), "1.50 KB")
+        self.assertEqual(core.format_size(-2048, binary=True), "-2.00 KB")
+
+    def test_format_duration(self):
+        self.assertEqual(core.format_duration(4.4), "4s")
+        self.assertEqual(core.format_duration(185), "3m 05s")
+        self.assertEqual(core.format_duration(3720), "1h 02m")
+
+    def test_cue_size_counts_tracks_and_sheet(self):
+        with tempfile.TemporaryDirectory() as d:
+            cue = os.path.join(d, "Game.cue")
+            with open(cue, "w") as f:
+                f.write('FILE "Game (Track 1).bin" BINARY\n'
+                        'FILE "Game (Track 2).bin" BINARY\n'
+                        'FILE "Gone.bin" BINARY\n')
+            self._write(os.path.join(d, "Game (Track 1).bin"), 1000)
+            self._write(os.path.join(d, "Game (Track 2).bin"), 500)
+            total, missing = core.disc_size(cue)
+            self.assertEqual(total, 1500 + os.path.getsize(cue))
+            self.assertEqual(missing, [os.path.join(d, "Gone.bin")])
+
+    def test_rows_and_totals(self):
+        with tempfile.TemporaryDirectory() as d:
+            def disc(name, size, chd_size=None):
+                src = os.path.join(d, name + ".iso")
+                self._write(src, size)
+                out = os.path.join(d, name + ".chd")
+                if chd_size is not None:
+                    self._write(out, chd_size)
+                return src, out
+
+            a = core.report_row(*disc("A", 1000, 400), "done", seconds=12)
+            b = core.report_row(*disc("B", 3000, 1600), "done")
+            c = core.report_row(*disc("C", 2000, 1000), "existing", "Already converted")
+            f = core.report_row(*disc("F", 500), "failed", "chdman exited with code 1")
+
+        self.assertEqual((a.source_size, a.chd_size, a.saved), (1000, 400, 600))
+        self.assertAlmostEqual(a.ratio, 0.4)
+        self.assertIsNone(f.chd_size)
+        self.assertIsNone(f.ratio)
+        self.assertIsNone(f.saved)
+
+        totals = core.report_totals([a, b, c, f])
+        self.assertEqual((totals["done"], totals["existing"], totals["failed"]), (2, 1, 1))
+        # Only discs converted in this run count towards the sizes.
+        self.assertEqual((totals["source_size"], totals["chd_size"], totals["saved"]),
+                         (4000, 2000, 2000))
+        self.assertAlmostEqual(totals["ratio"], 0.5)
+        self.assertEqual(core.report_counts(totals),
+                         "2 converted, 1 already converted, 1 failed")
+
+        text = core.report_text([a, b, c, f], when="today", elapsed=75)
+        self.assertIn("2 converted, 1 already converted, 1 failed in 1m 15s", text)
+        self.assertIn("50.0% of the original size", text)
+        self.assertIn("(40.0%, 600 bytes saved)", text)
+        self.assertIn("status  Failed: chdman exited with code 1", text)
+
+        lines = core.report_csv([a, f]).splitlines()
+        self.assertEqual(lines[0].split(",")[:5],
+                         ["Status", "Source", "Output", "Source bytes", "CHD bytes"])
+        self.assertTrue(lines[1].startswith("Converted,"))
+        self.assertIn(",1000,400,40.00,600,12.0,", lines[1])
+
+    def test_larger_chd_and_missing_tracks(self):
+        row = core.ReportRow("/x/A.iso", "/x/A.chd", source_size=100, chd_size=150)
+        self.assertEqual(row.saved, -50)
+        self.assertIn("larger", core.report_size_summary(core.report_totals([row])))
+        row.missing_files = 1
+        self.assertIsNone(row.ratio)   # a partial source size would mislead
+        self.assertIsNone(core.report_totals([]).get("ratio"))

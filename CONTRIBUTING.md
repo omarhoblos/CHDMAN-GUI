@@ -54,6 +54,7 @@ Then check by hand the parts of the app your change touches:
 - a `.cue` and an `.iso` both convert, in `Automatic`, `CD` and `DVD` mode where it applies
 - changing one `.iso`'s **Type** to CD or DVD only changes that disc, and `.cue` rows can't be changed
 - **Log source checksums** and **Verify each CHD** still log correctly, and **Create .m3u playlists** writes one playlist per multi-disc game
+- **Show a report when the run finishes** opens a report whose sizes match the files, and **Copy** / **Save…** (text and CSV) work
 - dragging files and folders onto the window adds them to the queue
 - **Stop** cancels the current file and leaves no partial `.chd` behind
 - your options are remembered after quitting and reopening
